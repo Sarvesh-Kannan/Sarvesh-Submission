@@ -42,3 +42,18 @@ def test_conflicting_sodium_values_recorded_as_conflict():
     assert any(c.field == "serum_sodium" for c in out.summary.conflicts)
     conflict = next(c for c in out.summary.conflicts if c.field == "serum_sodium")
     assert len(conflict.sources) >= 2
+
+from app.schemas import MedicationEntry  # noqa: E402
+
+
+def test_verifier_drops_medication_with_unsupported_quote():
+    st = AgentState(patient_id="p2", source_segments={"S1": "TAB. LOPERAMIDE 2MG"})
+    st.summary.discharge_medications = [
+        MedicationEntry(name="Loperamide", source_quote="TAB. LOPERAMIDE 2MG", location="S1"),
+        MedicationEntry(name="Ghostpill", source_quote="TAB. GHOSTPILL 5MG", location="S1"),
+    ]
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    names = [m.name for m in out.summary.discharge_medications]
+    assert "Loperamide" in names
+    assert "Ghostpill" not in names  # unsupported quote -> dropped, not fabricated

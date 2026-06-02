@@ -77,6 +77,23 @@ def verifier_node(state: AgentState) -> AgentState:
                 verified.append(after)
         setattr(state.summary, name, verified)
 
+    meds_dropped = 0
+    for attr in ("admission_medications",):
+        kept = []
+        for m in getattr(state, attr):
+            if quote_supported(m.source_quote or "", "\n".join(state.source_segments.values())):
+                kept.append(m)
+            else:
+                meds_dropped += 1
+        setattr(state, attr, kept)
+    kept_dis = []
+    for m in state.summary.discharge_medications:
+        if quote_supported(m.source_quote or "", "\n".join(state.source_segments.values())):
+            kept_dis.append(m)
+        else:
+            meds_dropped += 1
+    state.summary.discharge_medications = kept_dis
+
     conflicts_found = 0
     sodium = _detect_sodium_conflict(state.source_segments)
     if sodium and not any(c.field == "serum_sodium" for c in state.summary.conflicts):
@@ -91,7 +108,7 @@ def verifier_node(state: AgentState) -> AgentState:
         reasoning="prove every sourced field's quote is a real substring; scan for conflicts",
         action="VERIFY",
         inputs=f"scalar={len(_SCALAR_FIELDS)} list={len(_LIST_FIELDS)}",
-        result=f"downgraded {downgraded} unsupported field(s); {conflicts_found} conflict(s)",
+        result=f"downgraded {downgraded} unsupported field(s); {conflicts_found} conflict(s); dropped {meds_dropped} unsupported med(s)",
         next_plan="escalate conflicts, then compose draft" if conflicts_found else "compose draft",
     ))
     return state
