@@ -34,7 +34,7 @@ class AgentState(BaseModel):
     plan: list[Objective] = Field(default_factory=list)
     step_count: int = 0
     max_steps: int = 15
-    summary: DischargeSummary = None  # set in validator below
+    summary: Optional[DischargeSummary] = None  # set in model_post_init below
     trace: list[StepRecord] = Field(default_factory=list)
     status: str = "RUNNING"
     fault_injection: bool = False

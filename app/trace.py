@@ -26,6 +26,7 @@ def write_trace(records: Iterable[StepRecord], md_path, jsonl_path) -> None:
     md_path = Path(md_path)
     jsonl_path = Path(jsonl_path)
     md_path.parent.mkdir(parents=True, exist_ok=True)
+    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.write_text("\n".join(format_step(r) for r in records), encoding="utf-8")
     with jsonl_path.open("w", encoding="utf-8") as fh:
         for r in records:
