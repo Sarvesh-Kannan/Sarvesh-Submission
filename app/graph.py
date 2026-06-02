@@ -4,8 +4,9 @@ worker node we return to the planner, which re-plans and routes again until the
 plan is exhausted or the step cap trips."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 from langgraph.graph import END, StateGraph
 
@@ -26,6 +27,7 @@ class AgentDeps:
     client: LLMClient
     drafts_dir: Path
     escalations_dir: Path
+    correction_memory_path: Optional[Path] = field(default=None)
 
 
 def build_graph(deps: AgentDeps):
@@ -37,7 +39,8 @@ def build_graph(deps: AgentDeps):
     g.add_node("tools", make_tools_node(DrugInteractionLookupTool()))
     g.add_node("verifier", verifier_node)
     g.add_node("escalate", make_escalate_node(sink))
-    g.add_node("composer", make_composer_node(deps.drafts_dir))
+    g.add_node("composer", make_composer_node(deps.drafts_dir,
+                                              correction_memory_path=deps.correction_memory_path))
 
     g.set_entry_point("planner")
     g.add_conditional_edges("planner", route_after_planner, {

@@ -103,7 +103,7 @@ def _incomplete_section(state: AgentState) -> str:
     return "\n".join(lines) + "\n"
 
 
-def make_composer_node(drafts_dir):
+def make_composer_node(drafts_dir, correction_memory_path=None):
     drafts_dir = Path(drafts_dir)
 
     def composer_node(state: AgentState) -> AgentState:
@@ -114,6 +114,14 @@ def make_composer_node(drafts_dir):
         if state.status == "STOPPED_STEP_CAP":
             md = md.rstrip("\n") + "\n" + _incomplete_section(state)
         (drafts_dir / f"{state.patient_id}_draft.md").write_text(md, encoding="utf-8")
+        # Optional post-editor: apply learned corrections without touching the raw draft.
+        if correction_memory_path is not None:
+            _cm_path = Path(correction_memory_path)
+            if _cm_path.exists():
+                from app.learning.correction_memory import CorrectionMemory
+                improved = CorrectionMemory(_cm_path).apply(md)
+                (drafts_dir / f"{state.patient_id}_draft.improved.md").write_text(
+                    improved, encoding="utf-8")
         (drafts_dir / f"{state.patient_id}_draft.json").write_text(
             json.dumps(state.summary.model_dump(), indent=2, default=str), encoding="utf-8")
         obj = state.next_objective()

@@ -18,7 +18,8 @@ OUT_DIR = Path("outputs")
 
 
 def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
-                max_steps: int = 15, fault_injection: bool = False) -> str:
+                max_steps: int = 15, fault_injection: bool = False,
+                correction_memory_path: Optional[Path] = None) -> str:
     patient_dir = Path(patient_dir)
     out_dir = Path(out_dir)
     client = client or LLMClient()
@@ -31,7 +32,8 @@ def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
     if not segments:
         print(f"[warn] no readable source for {patient_dir.name}; nothing to extract")
     deps = AgentDeps(client=client, drafts_dir=out_dir / "drafts",
-                     escalations_dir=out_dir / "escalations")
+                     escalations_dir=out_dir / "escalations",
+                     correction_memory_path=correction_memory_path)
     graph = build_graph(deps)
     state = AgentState(patient_id=patient_dir.name, source_segments=segments,
                        max_steps=max_steps, fault_injection=fault_injection)
@@ -50,6 +52,10 @@ def main():
     ap.add_argument("--max-steps", type=int, default=15)
     ap.add_argument("--fault-injection", action="store_true",
                     help="force tool failures to demonstrate recovery")
+    ap.add_argument("--correction-memory", metavar="PATH", default=None,
+                    help="path to a CorrectionMemory JSON file; if given and the file "
+                         "exists, a post-edited *_draft.improved.md is written alongside "
+                         "the raw draft (raw draft is never overwritten)")
     args = ap.parse_args()
 
     try:
@@ -58,13 +64,16 @@ def main():
     except ImportError:
         pass
 
+    cm_path = Path(args.correction_memory) if args.correction_memory else None
     if args.all:
         for pdir in sorted(p for p in DATA_DIR.iterdir() if p.is_dir()):
             run_patient(pdir, OUT_DIR, max_steps=args.max_steps,
-                        fault_injection=args.fault_injection)
+                        fault_injection=args.fault_injection,
+                        correction_memory_path=cm_path)
     elif args.patient:
         run_patient(DATA_DIR / args.patient, OUT_DIR, max_steps=args.max_steps,
-                    fault_injection=args.fault_injection)
+                    fault_injection=args.fault_injection,
+                    correction_memory_path=cm_path)
     else:
         ap.error("provide --patient NAME or --all")
 

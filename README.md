@@ -181,6 +181,134 @@ Expected: 66 tests, all passing.
 
 ---
 
-## Part 2 (Planned)
+---
 
-Part 2 will implement a **learning-from-edits loop**: a simulated reviewer edits the draft, the agent measures edit distance (reward signal), stores corrections in a RAG correction memory, and applies them to future patients — with an anti-gaming guard to prevent reward hacking. See `docs/superpowers/plans/` for the upcoming Part 2 plan.
+## Part 2 — Learning From Doctor Edits
+
+Part 2 implements a measurable **learning-from-edits loop** that reduces clinician edit burden over time without weakening Part 1's no-fabrication guarantees. All code lives under `app/learning/` and `tests/learning/`.
+
+---
+
+### Reward Design
+
+The reward is defined in `app/learning/reward.py` as:
+
+```
+edit_burden(draft, edited) = normalized_edit_distance(draft, edited)
+    where normalized_edit_distance = levenshtein(a, b) / max(len(a), len(b))
+```
+
+`edit_burden` is the section-level average of this quantity: each `## Section` header is used to split the draft, per-section normalized edit distances are computed, and the mean is returned. Less editing required by the clinician → lower burden → higher reward (`draft_reward = 1 − edit_burden`).
+
+---
+
+### Simulated Reviewer
+
+`app/learning/simulated_reviewer.py` implements a hidden, deterministic, idempotent edit policy. It applies:
+
+- **Abbreviation expansion**: `PPI` → `proton pump inhibitor`, `IV` → `intravenous`, `NPO` → `nil per os`, `prn` → `as needed`, `bid` → `twice daily`, `tid` → `three times daily`, etc.
+- **Hedging removal**: phrases like `likely`, `possibly`, `probably`, `appears to be` are removed from prose.
+
+The policy is consistent (same input → same output) and applied token by token, so the patterns it introduces are fully learnable by the correction memory.
+
+---
+
+### Learning Mechanism
+
+`app/learning/correction_memory.py` implements a **Correction Memory** — a retrieval-replay post-editor:
+
+1. **Learning** (`learn_from_pair`): given a `(draft, edited)` pair, a `difflib.SequenceMatcher` diff identifies `replace`/`delete` operations at the word level. Each distinct `before → after` substitution is recorded as a rule with a hit count.
+2. **Application** (`apply`): rules are applied to a new draft (longest rule first, so multi-word rules win over their fragments). A `re.sub` call with a lambda replacement prevents backslash-in-`after` from being misread as a regex group reference.
+3. **Retrieval** (`retrieve`): for RAG-style exemplar lookup, returns the `k` stored `(before, edited)` pairs most similar to the query text by token Jaccard similarity.
+
+---
+
+### Factual-Coverage Guard (Anti-Gaming / Safety)
+
+The `apply` method applies a guard before returning any post-edited text. The guard rejects the candidate if:
+
+- Any `MISSING/PENDING - FLAG FOR CLINICIAN REVIEW` flag present in the original is dropped in the candidate.
+- Any `CONFLICT - FLAG FOR CLINICIAN REVIEW` flag present in the original is dropped in the candidate.
+- The **ordered sequence** of numeric values differs between original and candidate (blocks both dropping a number and transposing two numbers, e.g. swapping a sodium and a creatinine value).
+
+If the guard fires, `apply` returns the original draft unchanged. This is proven by three dedicated tests:
+
+- `test_guard_blocks_dropping_a_number`
+- `test_guard_blocks_dropping_a_flag`
+- `test_guard_blocks_transposing_two_numbers`
+
+The reward can therefore never weaken Part 1: the post-editor only rephrases style, never introduces or removes clinical facts. The Part 1 no-fabrication verifier still runs on any real draft; the post-editor is an additive layer on top of it.
+
+---
+
+### Measured Result (Seed 3, 8 train / 4 held-out)
+
+```
+Edit burden (avg normalized edit distance on held-out):
+  before (no learning): 0.2432
+  after  (all 8 train): 0.0000
+  improvement: 100.0%   safety flags preserved: True
+  curve (k -> burden):
+    k= 0 0.2432 #######################################
+    k= 1 0.0679 ###########
+    k= 2 0.0073 #
+    k= 3 0.0073 #
+    k= 4 0.0073 #
+    k= 5 0.0000 
+    k= 6 0.0000 
+    k= 7 0.0000 
+    k= 8 0.0000
+```
+
+The train/held-out split is **8 training patients / 4 held-out patients** (disjoint — the pool is `generate_drafts(12, seed=3)`, the first 8 are training, the last 4 are evaluation). The held-out set never appears in training; the burden reduction is measured on genuinely unseen drafts.
+
+Results are consistent across seeds: seed 11 shows 26.64% → 0.0% and seed 42 shows 25.78% → 0.0%, both with `safety flags preserved: True`.
+
+---
+
+### Honest Framing — What This Is and Is Not
+
+**This is deterministic rule recovery against a known finite policy, not statistical ML generalization.**
+
+The simulated reviewer is a small, fixed, deterministic rule set (a few abbreviation expansions and hedging-removal patterns). The correction memory, after seeing enough training examples, recovers exactly those rules and replays them perfectly. The burden falling to 0 and the improvement reaching ~100% reflects that the finite policy is fully recovered — not that the system has learned to generalize across a real, noisy clinician population.
+
+A real clinician would be:
+- Noisier (inconsistent between sessions)
+- Context-dependent (same phrase edited differently in different clinical contexts)
+- Making edits at the level of clinical reasoning, not just style phrases
+
+This demonstration cleanly proves the correction-memory principle — accumulate edits, recover rules, replay on unseen drafts with a safety guard — but the numbers (100% improvement, burden → 0) are an artifact of the finite, deterministic reviewer, not evidence of general clinical generalization.
+
+---
+
+### Limitations
+
+- **Cold-start**: with few training pairs the memory has sparse coverage. The curve shows most benefit is realized within 4–5 examples for this reviewer, but a real clinical setting would need many more diverse examples.
+- **Synthetic reviewer is far simpler than a real clinician**: a real clinician is noisier, context-dependent, and makes substantive clinical edits that substitution-level rules cannot capture.
+- **Substitution-level learning cannot capture clinical reasoning**: the memory learns surface phrase patterns, not why a clinician changed something. It cannot learn "add a warning if creatinine is elevated" — only "change 'IV' to 'intravenous'".
+- **Guard protects flags and numbers, not arbitrary prose facts**: the safety guard blocks dropping flags and reordering numbers, but it does not track every prose clinical fact. A sufficiently adversarial rule could rephrase prose in a clinically misleading way without triggering the guard.
+- **Reward must stay coupled to no-fabrication verifier**: if the reward signal is decoupled from factual coverage checks, it could be gamed by an optimizer that removes hedging in a clinically unsafe way.
+
+---
+
+### How to Run
+
+**Run the train/eval experiment:**
+```bash
+python -m app.learning.train_eval --n-train 8 --n-holdout 4 --seed 3
+```
+
+Results are written to `outputs/metrics/summary.json` and `outputs/metrics/curve.csv`.
+
+**Use the learned post-editor in the real composer:**
+```bash
+# First, build a correction memory by training on patient pairs (see train_eval).
+# Then pass the path when running the agent:
+python -m app.run --patient patient_2 --correction-memory path/to/memory.json
+```
+
+When `--correction-memory` points to an existing file, the composer writes both:
+- `outputs/drafts/<patient_id>_draft.md` — raw draft (never overwritten)
+- `outputs/drafts/<patient_id>_draft.improved.md` — post-edited draft with learned corrections applied (safety-guarded)
+
+If the path does not exist or the flag is omitted, only the raw draft is written — existing behaviour is fully preserved.
