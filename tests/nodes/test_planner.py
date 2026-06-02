@@ -35,3 +35,10 @@ def test_route_finish_when_cap_reached():
     st.plan = [Objective(kind=ObjectiveKind.EXTRACT_SECTION, target="diagnoses")]
     assert route_after_planner(st) == "finish"
     assert st.status == "STOPPED_STEP_CAP"
+
+
+def test_planner_does_not_consume_step_budget():
+    st = AgentState(patient_id="p2", source_segments={"S": "text"})
+    planner_node(st)
+    planner_node(st)
+    assert st.step_count == 0  # planner routes; only workers count as steps

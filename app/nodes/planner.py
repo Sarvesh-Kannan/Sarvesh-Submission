@@ -22,7 +22,6 @@ def default_plan() -> list[Objective]:
 
 
 def planner_node(state: AgentState) -> AgentState:
-    state.step_count += 1
     if not state.plan:
         state.plan = default_plan()
         reasoning = "no plan yet; seed full extraction+verify+compose plan"
