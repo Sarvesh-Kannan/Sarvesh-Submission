@@ -22,6 +22,11 @@ def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
     patient_dir = Path(patient_dir)
     out_dir = Path(out_dir)
     client = client or LLMClient()
+    if client.backend == "mock" and not client.has_mock("extract"):
+        client.register_mock("extract", lambda prompt: {})
+        print("[warn] No LLM configured (no ANTHROPIC_API_KEY). Running with NO "
+              "extraction - all clinical fields will be flagged MISSING (no fabrication). "
+              "Set ANTHROPIC_API_KEY in .env for real extraction.")
     segments = extract_segments(patient_dir)
     if not segments:
         print(f"[warn] no readable source for {patient_dir.name}; nothing to extract")

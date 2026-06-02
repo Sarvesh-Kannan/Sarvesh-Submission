@@ -53,6 +53,9 @@ class LLMClient:
     def register_mock(self, task: str, handler: Callable[[str], dict]) -> None:
         self._mocks[task] = handler
 
+    def has_mock(self, task: str) -> bool:
+        return task in self._mocks
+
     def complete_json(self, task: str, prompt: str, retries: int = 3) -> Optional[dict]:
         if self.backend == "mock":
             handler = self._mocks.get(task)
