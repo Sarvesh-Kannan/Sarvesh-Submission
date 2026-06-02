@@ -6,9 +6,9 @@ An agentic AI system that reads a patient's messy, multi-section source notes an
 
 ## Agent Loop Design
 
-The agent is a **LangGraph `StateGraph`** operating over a Pydantic `AgentState`. A central **planner node** acts as a hub: on first entry it seeds a default plan of 11 worker objectives; on every subsequent re-entry it reads the current plan and routes to the appropriate worker node. This re-planning pattern means the planner always has full context when deciding what to do next.
+The agent is a **LangGraph `StateGraph`** operating over a Pydantic `AgentState`. A central **planner node** acts as a hub: on first entry it seeds a default plan; on every subsequent re-entry it re-reads state and routes to the next worker — and it **dynamically re-plans** based on what it has read (see below). The planner always has full context when deciding what to do next.
 
-**Default plan (11 worker objectives, in order):**
+**Seeded plan (10 objectives, in order):**
 
 1. Extract: demographics, admission/discharge dates
 2. Extract: diagnoses
@@ -16,13 +16,16 @@ The agent is a **LangGraph `StateGraph`** operating over a Pydantic `AgentState`
 4. Extract: allergies
 5. Extract: follow-up and pending results
 6. Extract: admission and discharge medication lists
-7. Reconcile: compute admission → discharge medication diff
-8. Run tool: drug interaction lookup
-9. Verify: substring no-fabrication gate + conflict detection
-10. Escalate: push conflicts, interactions, and unexplained med changes to clinician sink
-11. Compose: assemble all sections into `draft.md` and `draft.json`
+7. **Verify**: substring no-fabrication gate + conflict detection
+8. Reconcile: compute admission → discharge medication diff (on *verified* meds)
+9. Run tool: drug interaction lookup (the node *decides* whether to call it)
+10. Compose: assemble all sections into `draft.md` and `draft.json`
 
-A **hard step cap** (default 15) counts only worker actions (extractor, reconciler, tools, verifier, escalate, composer — not planner routing passes). If the cap is reached before COMPOSE, status is set to `STOPPED_STEP_CAP`; with the default plan of 11 objectives the run reliably completes (`COMPLETED`) with 4 steps to spare.
+**Why VERIFY is before RECONCILE/RUN_TOOL:** verification drops any medication whose source quote can't be proven, so reconciliation and the interaction tool only ever operate on verified meds. This ordering is load-bearing for the no-fabrication guarantee — a hallucinated drug can never reach the reconciliation or escalation sections of the clinician-facing draft.
+
+**Dynamic re-planning (ESCALATE):** the plan does **not** seed an escalation step. Instead, after verification/reconciliation/tool use, the planner inserts an `ESCALATE` objective immediately before `COMPOSE` **only if** there is something to escalate (a detected conflict, a flagged medication change, or an interaction finding). If there is nothing to escalate, the step is skipped. This is genuine state-driven re-planning: the agent adds work because of what it found in the notes.
+
+A **hard step cap** (default 15) counts worker actions (extractor, reconciler, tools, verifier, escalate, composer — not planner routing passes). On a normal patient_2 run the agent completes (`COMPLETED`) in 11 steps (10 seeded + 1 dynamically-inserted ESCALATE). **If the cap is hit, the agent does not silently stop:** the planner sets status `STOPPED_STEP_CAP` and routes through the composer so a **partial draft is always written**, with an explicit `INCOMPLETE — step cap reached` section listing the objectives that did not run. An explicit `recursion_limit` is set on graph execution so the loop can never crash.
 
 ---
 
@@ -48,7 +51,7 @@ The verifier scans all source segments for the same logical value appearing with
 All three readings are surfaced with their source locations. The draft reads:
 > `128.00 ("sodium flagged critically low at 128.00" @ Diagnostic Laboratory & Imaging Investigations); 127.00 (...); 114 (...) — Serum sodium differs across notes; do not reconcile automatically.`
 
-Similarly, a UTI diagnosis in one section vs "NO SIGNIFICANT BACTERIURIA" in the microbiology culture is the kind of conflict the system is designed to surface.
+**Example — patient_2 diagnosis vs microbiology:** a `URINARY TRACT INFECTION` diagnosis in Section 1 vs `NO SIGNIFICANT BACTERIURIA` in the final urine culture is detected as a `uti_vs_urine_culture` conflict and escalated. On the real patient_2 run the agent surfaces **two** conflicts (serum sodium and UTI-vs-culture), neither of which it tries to resolve on its own.
 
 ---
 
@@ -67,7 +70,7 @@ Any ADDED, STOPPED, or CHANGED medication **without a documented reason** is fla
 
 ## Tools and When They Are Called
 
-The planner includes a `RUN_TOOL` objective in the default plan, scheduled after medication extraction and before verification. Two tools are implemented:
+The plan includes a `RUN_TOOL` objective scheduled after verification (so it only sees verified meds). The tool node **decides whether to call**: if there are no discharge medications it skips the lookup and records that decision in the trace (`DECIDE:skip drug_interaction_lookup`); otherwise it calls the tool. Two tools are implemented:
 
 **`DrugInteractionLookupTool`** (`app/tools/drug_interactions.py`) — deterministic, offline, rules-based:
 - Loperamide (antimotility) in infectious colitis / bloody stool context → HIGH severity (toxic megacolon risk)
@@ -163,7 +166,7 @@ python -m app.run --patient patient_2 --fault-injection
 ```bash
 python -m pytest -q
 ```
-Expected: 58+ tests, all passing.
+Expected: 66 tests, all passing.
 
 ---
 
@@ -172,9 +175,9 @@ Expected: 58+ tests, all passing.
 - **Rules-based mock tools**: `DrugInteractionLookupTool` uses a small hardcoded rules table. A production version would call a real drug database API.
 - **Offline mode extracts nothing**: when no API key is set, the entire draft is `MISSING/PENDING`. This is intentional (no fabrication), but means the agent needs a key to produce useful clinical content.
 - **Single real patient**: only `data/patients/patient_2/` is included. A synthetic patient corpus is planned for Part 2.
-- **Conflict detection covers serum sodium**: the verifier detects conflicting sodium readings across segments using a regex. The pattern is extensible to other numeric lab values, but is not yet generalized.
-- **Reasons not parsed from free text**: all ADDED/STOPPED/CHANGED medications without a parsed reason are flagged. Parsing documented reasons from free clinical text is future work (conservative flagging is safer than silent acceptance).
-- **No UTI vs culture conflict detector yet**: the verifier currently only detects numeric conflicts (sodium). Text-level diagnosis conflicts (e.g. "UTI" vs "NO SIGNIFICANT BACTERIURIA" in culture results) are visible in the raw notes but not yet automatically surfaced as structured conflicts.
+- **Conflict detectors are pattern-specific**: two detectors are implemented — conflicting serum-sodium readings (numeric) and UTI-diagnosis-vs-negative-urine-culture (text). They are deterministic and run even offline, but each new *type* of conflict needs its own detector; there is no general-purpose conflict reasoner.
+- **Reasons not parsed from free text**: all ADDED/STOPPED/CHANGED medications without a parsed reason are flagged. Parsing documented reasons from free clinical text is future work (conservative flagging is safer than silent acceptance), which is why expected stops like inpatient IV antibiotics also flag.
+- **Shallow LLM-driven re-planning**: the planner re-plans on one concrete axis (inserting ESCALATE when findings exist) and enforces ordering/cap, but it does not yet, e.g., decide to re-extract a section the LLM returned empty. The loop structure supports adding such behaviors.
 
 ---
 
