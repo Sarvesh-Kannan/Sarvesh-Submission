@@ -49,13 +49,24 @@ def _read_pdf(pdf_path: Path) -> str:
     return "\n".join(text_parts)
 
 
-def extract_segments(patient_dir) -> dict[str, str]:
+def _vision_available(client) -> bool:
+    return client is not None and getattr(client, "backend", None) == "anthropic"
+
+
+def extract_segments(patient_dir, client=None, use_vision: bool = True,
+                     cache_path=None) -> dict[str, str]:
     """Return labeled segments for a patient folder, or {} if nothing readable."""
     patient_dir = Path(patient_dir)
+    pdf = patient_dir / "source.pdf"
+    if use_vision and _vision_available(client) and pdf.exists():
+        from app.vision_ingest import transcribe_pdf
+        cache = cache_path or (patient_dir / "_vision_cache.json")
+        segs = transcribe_pdf(pdf, client, cache_path=cache)
+        if segs:
+            return segs
     md = patient_dir / "source_notes.md"
     if md.exists():
         return segment_text(md.read_text(encoding="utf-8"))
-    pdf = patient_dir / "source.pdf"
     if pdf.exists():
         text = _read_pdf(pdf)
         if len(text) >= _MIN_PDF_CHARS:

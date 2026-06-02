@@ -1,5 +1,7 @@
 # tests/test_ingest.py
+import app.ingest as ingest
 from app.ingest import segment_text, extract_segments
+from app.llm import LLMClient
 
 
 SAMPLE = """## SECTION 1: SYSTEMIC OVERVIEW
@@ -26,3 +28,19 @@ def test_extract_segments_uses_md_when_present(tmp_path):
 
 def test_extract_segments_empty_dir_returns_empty(tmp_path):
     assert extract_segments(tmp_path) == {}
+
+
+def test_extract_segments_prefers_vision_for_anthropic_client(tmp_path, monkeypatch):
+    (tmp_path / "source.pdf").write_bytes(b"%PDF-1.4 fake")
+    (tmp_path / "source_notes.md").write_text("## S\nfallback text\n", encoding="utf-8")
+    monkeypatch.setattr(ingest, "_vision_available", lambda c: True)
+    monkeypatch.setattr("app.vision_ingest.transcribe_pdf",
+                        lambda pdf, client, cache_path=None, **k: {"page_1": "VISION sodium 127"})
+    segs = ingest.extract_segments(tmp_path, client=LLMClient(backend="anthropic"))
+    assert any("VISION" in v for v in segs.values())   # used vision, not the markdown
+
+
+def test_extract_segments_falls_back_to_markdown_without_vision(tmp_path):
+    (tmp_path / "source_notes.md").write_text("## S\nfallback text\n", encoding="utf-8")
+    segs = ingest.extract_segments(tmp_path, client=None)
+    assert any("fallback text" in v for v in segs.values())

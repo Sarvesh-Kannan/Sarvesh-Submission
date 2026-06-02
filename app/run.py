@@ -19,7 +19,8 @@ OUT_DIR = Path("outputs")
 
 def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
                 max_steps: int = 15, fault_injection: bool = False,
-                correction_memory_path: Optional[Path] = None) -> str:
+                correction_memory_path: Optional[Path] = None,
+                no_vision: bool = False) -> str:
     patient_dir = Path(patient_dir)
     out_dir = Path(out_dir)
     client = client or LLMClient()
@@ -28,7 +29,8 @@ def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
         print("[warn] No LLM configured (no ANTHROPIC_API_KEY). Running with NO "
               "extraction - all clinical fields will be flagged MISSING (no fabrication). "
               "Set ANTHROPIC_API_KEY in .env for real extraction.")
-    segments = extract_segments(patient_dir)
+    segments = extract_segments(patient_dir, client=client,
+                                use_vision=not no_vision)
     if not segments:
         print(f"[warn] no readable source for {patient_dir.name}; nothing to extract")
     deps = AgentDeps(client=client, drafts_dir=out_dir / "drafts",
@@ -56,6 +58,10 @@ def main():
                     help="path to a CorrectionMemory JSON file; if given and the file "
                          "exists, a post-edited *_draft.improved.md is written alongside "
                          "the raw draft (raw draft is never overwritten)")
+    ap.add_argument("--no-vision", action="store_true",
+                    help="disable Claude-vision PDF reading (use markdown/pdfplumber)")
+    ap.add_argument("--max-pages", type=int, default=None,
+                    help="(reserved) cap pages sent to vision")
     args = ap.parse_args()
 
     try:
@@ -69,11 +75,13 @@ def main():
         for pdir in sorted(p for p in DATA_DIR.iterdir() if p.is_dir()):
             run_patient(pdir, OUT_DIR, max_steps=args.max_steps,
                         fault_injection=args.fault_injection,
-                        correction_memory_path=cm_path)
+                        correction_memory_path=cm_path,
+                        no_vision=args.no_vision)
     elif args.patient:
         run_patient(DATA_DIR / args.patient, OUT_DIR, max_steps=args.max_steps,
                     fault_injection=args.fault_injection,
-                    correction_memory_path=cm_path)
+                    correction_memory_path=cm_path,
+                    no_vision=args.no_vision)
     else:
         ap.error("provide --patient NAME or --all")
 
