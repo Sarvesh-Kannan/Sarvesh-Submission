@@ -2416,3 +2416,362 @@ git commit -m "docs: complete README for Part 1"
 After Part 1 is green, write `docs/superpowers/plans/2026-06-02-...-part2.md` for the
 correction-memory learning loop (simulated reviewer, reward/edit-distance, RAG
 correction memory, synthetic patient corpus, before/after curve, anti-gaming guard).
+
+---
+
+# Addendum A — Integration fixes (do these in Batch E, BEFORE Task 14)
+
+Batch D review surfaced three integration items. Implement these as TDD edits to the
+existing (already-committed) Batch D files **before** wiring the graph in Task 14, so
+the full default plan completes within the step cap and medication reconciliation
+actually runs end-to-end on real notes. Run `python -m pytest -q` after each; commit
+each lettered item separately.
+
+### A1: Step-count counts worker actions only (fix the cap budget)
+
+**Problem:** `planner_node` increments `step_count` on every routing pass; combined with
+each worker incrementing, a full plan burns ~21 steps and trips `max_steps=15` before
+COMPOSE runs (no draft written). **Fix:** only worker nodes count as steps; the planner
+is the router and does not consume the budget.
+
+**Files:** Modify `app/nodes/planner.py`. Test: `tests/nodes/test_planner.py`.
+
+- [ ] **Step 1: Add a failing test** to `tests/nodes/test_planner.py`:
+
+```python
+def test_planner_does_not_consume_step_budget():
+    st = AgentState(patient_id="p2", source_segments={"S": "text"})
+    planner_node(st)
+    planner_node(st)
+    assert st.step_count == 0  # planner routes; only workers count as steps
+```
+
+- [ ] **Step 2:** Run it: `python -m pytest tests/nodes/test_planner.py::test_planner_does_not_consume_step_budget -q` → FAIL (step_count is 2).
+
+- [ ] **Step 3: Edit `app/nodes/planner.py`** — in `planner_node`, delete the line
+`state.step_count += 1` (the first statement). Leave the trace step label as
+`step=state.step_count` (it now reflects "actions completed so far" when the planner
+decides — acceptable, and the node label distinguishes planner records).
+
+- [ ] **Step 4:** Run the whole planner test file → all PASS (the existing
+`test_route_finish_when_cap_reached` still passes; it sets `step_count`/`max_steps`
+manually and exercises only `route_after_planner`).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add app/nodes/planner.py tests/nodes/test_planner.py
+git commit -m "fix: planner does not consume step budget (cap counts worker actions)"
+```
+
+### A2: Add `admission_medications` working list to AgentState
+
+**Files:** Modify `app/state.py`. Test: `tests/test_state.py`.
+
+- [ ] **Step 1: Add a failing test** to `tests/test_state.py`:
+
+```python
+def test_state_has_admission_medications_list():
+    st = AgentState(patient_id="p2")
+    assert st.admission_medications == []
+```
+
+- [ ] **Step 2:** Run it → FAIL (attribute missing).
+
+- [ ] **Step 3: Edit `app/state.py`** — add the import and field:
+
+```python
+# add to the schemas import line:
+from app.schemas import DischargeSummary, MedicationEntry, StepRecord
+```
+```python
+# add this field to AgentState (near source_segments):
+    admission_medications: list[MedicationEntry] = Field(default_factory=list)
+```
+
+- [ ] **Step 4:** Run `tests/test_state.py` → all PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add app/state.py tests/test_state.py
+git commit -m "feat: AgentState.admission_medications working list for reconciliation"
+```
+
+### A3: Extractor extracts medication lists for the "medications" section
+
+The extractor must support a `medications` target that asks the LLM for BOTH the
+admission/inpatient med list and the discharge med list, each entry carrying a verbatim
+`source_quote`. Add `"medications"` to the planner's section targets.
+
+**Files:** Modify `app/nodes/extractor.py`, `app/nodes/planner.py`. Test:
+`tests/nodes/test_extractor.py`.
+
+- [ ] **Step 1: Add a failing test** to `tests/nodes/test_extractor.py`:
+
+```python
+from app.schemas import MedicationEntry  # add to imports
+
+
+def test_extractor_populates_medication_lists():
+    client = LLMClient(backend="mock")
+    client.register_mock("extract", lambda prompt: {
+        "admission_medications": [
+            {"name": "Meropenem", "dose": "1g", "frequency": "q8h", "duration": None,
+             "source_quote": "INJ. MEROMAC (Meropenem) 1g IV", "location": "SECTION 5"}],
+        "discharge_medications": [
+            {"name": "Loperamide", "dose": "2mg", "frequency": "1-0-1", "duration": "5 Days",
+             "source_quote": "TAB. LOPERAMIDE 2MG", "location": "SECTION 1"}],
+    })
+    node = make_extractor_node(client)
+    st = AgentState(patient_id="p2", source_segments={
+        "SECTION 5": "INJ. MEROMAC (Meropenem) 1g IV",
+        "SECTION 1": "TAB. LOPERAMIDE 2MG"})
+    st.plan = [Objective(kind=ObjectiveKind.EXTRACT_SECTION, target="medications")]
+    out = node(st)
+    assert any(m.name == "Meropenem" for m in out.admission_medications)
+    assert any(m.name == "Loperamide" for m in out.summary.discharge_medications)
+    assert out.plan[0].done and out.step_count == 1
+```
+
+- [ ] **Step 2:** Run it → FAIL.
+
+- [ ] **Step 3: Edit `app/nodes/extractor.py`** — add a medications branch. Add this
+prompt constant and a helper, and branch in `extractor_node` BEFORE the generic
+field logic:
+
+```python
+_MED_PROMPT = """You are reconciling medications. From the SOURCE TEXT, extract TWO lists:
+1) admission_medications: drugs the patient was on at admission / during inpatient stay
+   (home meds + inpatient IV/oral drug charts).
+2) discharge_medications: drugs prescribed at discharge.
+For EACH medication you MUST include a verbatim `source_quote` copied exactly from the
+source. Do NOT invent a medication that is not written in the source.
+
+Return strict JSON:
+{{"admission_medications": [{{"name": "...", "dose": "...", "frequency": "...",
+  "duration": "...", "source_quote": "<verbatim>", "location": "..."}}],
+  "discharge_medications": [ ...same shape... ]}}
+
+SOURCE TEXT:
+{source}
+"""
+
+
+def _to_med(rec: dict) -> MedicationEntry:
+    return MedicationEntry(
+        name=rec.get("name") or "UNKNOWN",
+        dose=rec.get("dose"), frequency=rec.get("frequency"),
+        duration=rec.get("duration"), source_quote=rec.get("source_quote"),
+        location=rec.get("location"))
+```
+
+Add `MedicationEntry` to the schemas import. In `extractor_node`, after computing
+`target`, branch:
+
+```python
+        if target == "medications":
+            source = "\n\n".join(f"[{k}]\n{v}" for k, v in state.source_segments.items())
+            data = client.complete_json("extract", _MED_PROMPT.format(source=source))
+            data = data if isinstance(data, dict) else {}
+            adm = [_to_med(r) for r in data.get("admission_medications", []) or []]
+            dis = [_to_med(r) for r in data.get("discharge_medications", []) or []]
+            state.admission_medications.extend(adm)
+            state.summary.discharge_medications.extend(dis)
+            if obj:
+                obj.done = True
+            state.trace.append(StepRecord(
+                step=state.step_count, node="extractor",
+                reasoning="extract admission + discharge medication lists with provenance",
+                action="EXTRACT_SECTION:medications",
+                inputs=f"segments={list(state.source_segments.keys())}",
+                result=f"admission={len(adm)} discharge={len(dis)} medication(s)",
+                next_plan="verify medication quotes, then reconcile"))
+            return state
+```
+
+(Keep the existing generic-field logic for all other targets unchanged.)
+
+Then edit `app/nodes/planner.py`: add `"medications"` to `_SECTION_TARGETS` so
+`default_plan()` includes a medication-extraction objective before RECONCILE:
+
+```python
+_SECTION_TARGETS = ["demographics", "diagnoses", "course", "allergies", "followup", "medications"]
+```
+
+- [ ] **Step 4:** Run `tests/nodes/test_extractor.py` and `tests/nodes/test_planner.py`
+→ all PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add app/nodes/extractor.py app/nodes/planner.py tests/nodes/test_extractor.py
+git commit -m "feat: extractor pulls admission+discharge medication lists; plan includes meds"
+```
+
+### A4: Verifier proves medication source quotes (no fabricated meds)
+
+**Files:** Modify `app/nodes/verifier.py`. Test: `tests/nodes/test_verifier.py`.
+
+- [ ] **Step 1: Add a failing test**:
+
+```python
+from app.schemas import MedicationEntry  # add to imports
+
+
+def test_verifier_drops_medication_with_unsupported_quote():
+    st = AgentState(patient_id="p2", source_segments={"S1": "TAB. LOPERAMIDE 2MG"})
+    st.summary.discharge_medications = [
+        MedicationEntry(name="Loperamide", source_quote="TAB. LOPERAMIDE 2MG", location="S1"),
+        MedicationEntry(name="Ghostpill", source_quote="TAB. GHOSTPILL 5MG", location="S1"),
+    ]
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    names = [m.name for m in out.summary.discharge_medications]
+    assert "Loperamide" in names
+    assert "Ghostpill" not in names  # unsupported quote -> dropped, not fabricated
+```
+
+- [ ] **Step 2:** Run it → FAIL.
+
+- [ ] **Step 3: Edit `app/nodes/verifier.py`** — in `verifier_node`, after the scalar/
+list field verification loop and before conflict detection, add medication verification:
+
+```python
+    meds_dropped = 0
+    for attr in ("admission_medications",):
+        kept = []
+        for m in getattr(state, attr):
+            if quote_supported(m.source_quote or "", "\n".join(state.source_segments.values())):
+                kept.append(m)
+            else:
+                meds_dropped += 1
+        setattr(state, attr, kept)
+    kept_dis = []
+    for m in state.summary.discharge_medications:
+        if quote_supported(m.source_quote or "", "\n".join(state.source_segments.values())):
+            kept_dis.append(m)
+        else:
+            meds_dropped += 1
+    state.summary.discharge_medications = kept_dis
+```
+
+Include `meds_dropped` in the verifier trace `result` string (append
+`f"; dropped {meds_dropped} unsupported med(s)"`).
+
+- [ ] **Step 4:** Run `tests/nodes/test_verifier.py` → all PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add app/nodes/verifier.py tests/nodes/test_verifier.py
+git commit -m "feat: verifier drops medications lacking a supported source quote"
+```
+
+### A5: Reconciler node computes the diff from extracted med lists
+
+**Files:** Modify `app/nodes/reconciler.py`. Test: `tests/nodes/test_reconciler.py`.
+
+- [ ] **Step 1: Add a failing test**:
+
+```python
+from app.state import AgentState, Objective, ObjectiveKind  # add to imports
+
+
+def test_reconciler_node_populates_reconciliation_from_state_lists():
+    st = AgentState(patient_id="p2")
+    st.admission_medications = [MedicationEntry(name="meropenem")]
+    st.summary.discharge_medications = [MedicationEntry(name="loperamide")]
+    st.plan = [Objective(kind=ObjectiveKind.RECONCILE)]
+    out = reconciler_node(st)
+    items = out.summary.medication_reconciliation.items
+    assert any(i.name == "loperamide" and i.flagged for i in items)   # ADDED, undocumented
+    assert any(i.name == "meropenem" for i in items)                  # STOPPED
+```
+
+- [ ] **Step 2:** Run it → FAIL.
+
+- [ ] **Step 3: Edit `app/nodes/reconciler.py`** — in `reconciler_node`, compute the
+reconciliation from the state lists before counting flags:
+
+```python
+    items = reconcile(state.admission_medications,
+                      state.summary.discharge_medications, reasons={})
+    state.summary.medication_reconciliation.items = items
+    flagged = sum(1 for i in items if i.flagged)
+```
+
+(Replace the old `items = recon.items` line. `reasons={}` is conservative: every
+add/stop/change with no documented reason is flagged for clinician review — exactly the
+required behavior. Deriving documented reasons from free text is future work.)
+
+- [ ] **Step 4:** Run `tests/nodes/test_reconciler.py` → all PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add app/nodes/reconciler.py tests/nodes/test_reconciler.py
+git commit -m "feat: reconciler node computes med diff from extracted admission/discharge lists"
+```
+
+### A6: Widen the sodium-conflict capture window
+
+**Files:** Modify `app/nodes/verifier.py`. Test: `tests/nodes/test_verifier.py`.
+
+- [ ] **Step 1: Add a failing test**:
+
+```python
+def test_sodium_conflict_captures_value_after_long_phrase():
+    st = AgentState(patient_id="p2", source_segments={
+        "S1": "Serum sodium flagged critically low at 128.00 mmol/L",
+        "S4": "Sodium: 127.00 mmol/L ... [Na+]: 114 mmol/L"})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    conflict = next(c for c in out.summary.conflicts if c.field == "serum_sodium")
+    values = {round(float(s.value)) for s in conflict.sources}
+    assert {128, 127, 114}.issubset(values)
+```
+
+- [ ] **Step 2:** Run it → FAIL (128 not captured with the `{0,15}` window).
+
+- [ ] **Step 3: Edit `app/nodes/verifier.py`** — widen the window in `_SODIUM_RE` from
+`{0,15}` to `{0,40}`:
+
+```python
+_SODIUM_RE = re.compile(r"(?:sodium|\bna\+?\b)[^0-9]{0,40}(\d{2,3}(?:\.\d+)?)", re.IGNORECASE)
+```
+
+- [ ] **Step 4:** Run `tests/nodes/test_verifier.py` → all PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add app/nodes/verifier.py tests/nodes/test_verifier.py
+git commit -m "fix: widen sodium-conflict capture window to catch all readings"
+```
+
+### A-note for Task 14 (graph test): update the mock to exercise medications
+
+When implementing Task 14, the `_mock_client()` handler should also return medication
+lists so the end-to-end graph test exercises reconciliation. Extend the handler:
+
+```python
+    def handler(prompt):
+        if "discharge_medications" in prompt:          # the _MED_PROMPT
+            return {"admission_medications": [
+                        {"name": "Meropenem", "source_quote": "Meropenem", "location": "S"}],
+                    "discharge_medications": [
+                        {"name": "Loperamide", "source_quote": "Loperamide", "location": "S"}]}
+        if "principal_diagnosis" in prompt:
+            return {"fields": [{"field": "principal_diagnosis",
+                    "value": "Acute gastroenteritis with dehydration",
+                    "source_quote": "ACUTE GASTROENTERITIS WITH DEHYDRATION",
+                    "location": "SECTION 1"}]}
+        return {"fields": []}
+```
+
+And the Task 14 source segment text should include the med quotes (e.g. add
+`"Meropenem ... Loperamide ... colitis ... red blood cells"`) so the verifier keeps the
+meds and the interaction tool sees the colitis/bloody-stool context. The default plan
+now has 11 worker objectives, so with `max_steps=15` the run COMPLETES (step_count≈11)
+and writes the draft — keep the assertion `status == "COMPLETED"` reachable.
