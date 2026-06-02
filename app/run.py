@@ -1,0 +1,68 @@
+# app/run.py
+"""CLI entrypoint. Runs the agent on one patient or all patients under data/patients,
+writing the draft, JSON, and step trace to outputs/."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Optional
+
+from app.graph import AgentDeps, build_graph
+from app.ingest import extract_segments
+from app.llm import LLMClient
+from app.state import AgentState
+from app.trace import write_trace
+
+DATA_DIR = Path("data/patients")
+OUT_DIR = Path("outputs")
+
+
+def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
+                max_steps: int = 15, fault_injection: bool = False) -> str:
+    patient_dir = Path(patient_dir)
+    out_dir = Path(out_dir)
+    client = client or LLMClient()
+    segments = extract_segments(patient_dir)
+    if not segments:
+        print(f"[warn] no readable source for {patient_dir.name}; nothing to extract")
+    deps = AgentDeps(client=client, drafts_dir=out_dir / "drafts",
+                     escalations_dir=out_dir / "escalations")
+    graph = build_graph(deps)
+    state = AgentState(patient_id=patient_dir.name, source_segments=segments,
+                       max_steps=max_steps, fault_injection=fault_injection)
+    final = AgentState.model_validate(graph.invoke(state))
+    write_trace(final.trace, out_dir / "traces" / f"{patient_dir.name}_trace.md",
+                out_dir / "traces" / f"{patient_dir.name}_trace.jsonl")
+    print(f"[{patient_dir.name}] status={final.status} steps={final.step_count} "
+          f"conflicts={len(final.summary.conflicts)} escalations={len(final.summary.escalations)}")
+    return final.status
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Discharge Summary Agent")
+    ap.add_argument("--patient", help="patient folder name under data/patients")
+    ap.add_argument("--all", action="store_true", help="run all patients")
+    ap.add_argument("--max-steps", type=int, default=15)
+    ap.add_argument("--fault-injection", action="store_true",
+                    help="force tool failures to demonstrate recovery")
+    args = ap.parse_args()
+
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+    except ImportError:
+        pass
+
+    if args.all:
+        for pdir in sorted(p for p in DATA_DIR.iterdir() if p.is_dir()):
+            run_patient(pdir, OUT_DIR, max_steps=args.max_steps,
+                        fault_injection=args.fault_injection)
+    elif args.patient:
+        run_patient(DATA_DIR / args.patient, OUT_DIR, max_steps=args.max_steps,
+                    fault_injection=args.fault_injection)
+    else:
+        ap.error("provide --patient NAME or --all")
+
+
+if __name__ == "__main__":
+    main()
