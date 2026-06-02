@@ -57,3 +57,14 @@ def test_verifier_drops_medication_with_unsupported_quote():
     names = [m.name for m in out.summary.discharge_medications]
     assert "Loperamide" in names
     assert "Ghostpill" not in names  # unsupported quote -> dropped, not fabricated
+
+
+def test_sodium_conflict_captures_value_after_long_phrase():
+    st = AgentState(patient_id="p2", source_segments={
+        "S1": "Serum sodium flagged critically low at 128.00 mmol/L",
+        "S4": "Sodium: 127.00 mmol/L ... [Na+]: 114 mmol/L"})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    conflict = next(c for c in out.summary.conflicts if c.field == "serum_sodium")
+    values = {round(float(s.value)) for s in conflict.sources}
+    assert {128, 127, 114}.issubset(values)

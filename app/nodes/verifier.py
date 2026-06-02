@@ -37,7 +37,7 @@ def _verify_field(field: SourcedField, segments: dict[str, str]) -> SourcedField
 
 
 # Conflict detection: scan all segments for labeled numeric values.
-_SODIUM_RE = re.compile(r"(?:sodium|\bna\+?\b)[^0-9]{0,15}(\d{2,3}(?:\.\d+)?)", re.IGNORECASE)
+_SODIUM_RE = re.compile(r"(?:sodium|\bna\+?\b)[^0-9]{0,40}(\d{2,3}(?:\.\d+)?)", re.IGNORECASE)
 
 
 def _detect_sodium_conflict(segments: dict[str, str]) -> Conflict | None:
