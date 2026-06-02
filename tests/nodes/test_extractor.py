@@ -35,3 +35,26 @@ def test_extractor_handles_llm_returning_none_without_crash():
     out = node(st)
     assert out.plan[0].done           # objective consumed
     assert "no fields" in out.trace[-1].result.lower()
+
+from app.schemas import MedicationEntry  # noqa: E402 (adding import at bottom)
+
+
+def test_extractor_populates_medication_lists():
+    client = LLMClient(backend="mock")
+    client.register_mock("extract", lambda prompt: {
+        "admission_medications": [
+            {"name": "Meropenem", "dose": "1g", "frequency": "q8h", "duration": None,
+             "source_quote": "INJ. MEROMAC (Meropenem) 1g IV", "location": "SECTION 5"}],
+        "discharge_medications": [
+            {"name": "Loperamide", "dose": "2mg", "frequency": "1-0-1", "duration": "5 Days",
+             "source_quote": "TAB. LOPERAMIDE 2MG", "location": "SECTION 1"}],
+    })
+    node = make_extractor_node(client)
+    st = AgentState(patient_id="p2", source_segments={
+        "SECTION 5": "INJ. MEROMAC (Meropenem) 1g IV",
+        "SECTION 1": "TAB. LOPERAMIDE 2MG"})
+    st.plan = [Objective(kind=ObjectiveKind.EXTRACT_SECTION, target="medications")]
+    out = node(st)
+    assert any(m.name == "Meropenem" for m in out.admission_medications)
+    assert any(m.name == "Loperamide" for m in out.summary.discharge_medications)
+    assert out.plan[0].done and out.step_count == 1

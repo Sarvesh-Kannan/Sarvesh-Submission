@@ -7,7 +7,7 @@ from __future__ import annotations
 from app.schemas import StepRecord
 from app.state import AgentState, Objective, ObjectiveKind
 
-_SECTION_TARGETS = ["demographics", "diagnoses", "course", "allergies", "followup"]
+_SECTION_TARGETS = ["demographics", "diagnoses", "course", "allergies", "followup", "medications"]
 
 
 def default_plan() -> list[Objective]:
