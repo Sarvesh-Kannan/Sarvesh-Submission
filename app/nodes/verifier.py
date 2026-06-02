@@ -77,6 +77,52 @@ def _detect_sodium_conflict(segments: dict[str, str]) -> Conflict | None:
     return None
 
 
+# Competing PRINCIPAL/acute diagnoses. Comorbidities (e.g. T2DM) are intentionally
+# excluded; these are mutually-notable acute diagnoses that should be reconciled.
+_DIAGNOSIS_TERMS = {
+    "acute gastroenteritis": r"gastroenteritis",
+    "urinary tract infection": r"urinary tract infection|\bUTI\b",
+    "diabetic ketoacidosis": r"diabetic ketoacidosis|\bDKA\b",
+    "acute pyelonephritis": r"pyelonephritis",
+    "enteric fever (typhoid)": r"enteric fever|typhoid|salmonella typhi",
+}
+
+
+def _detect_diagnosis_conflict(segments: dict[str, str]):
+    found = []
+    seen = set()
+    for label, pat in _DIAGNOSIS_TERMS.items():
+        rx = re.compile(pat, re.IGNORECASE)
+        for loc, text in segments.items():
+            m = rx.search(text)
+            if m and label not in seen:
+                seen.add(label)
+                found.append(ConflictSource(value=label, source_quote=m.group(0),
+                                            location=loc))
+                break
+    if len(found) >= 2:
+        return Conflict(field="principal_diagnosis_disagreement", sources=found,
+                        note="Competing principal diagnoses across notes; reconcile, do not pick one.")
+    return None
+
+
+_THYROID_RE = re.compile(r"thyroid disorder|hypothyroid|hyperthyroid", re.IGNORECASE)
+_DIABETES_RE = re.compile(r"\bT2DM\b|type 2 diabetes|diabetes mellitus|diabetic ketoacidosis|\bDKA\b", re.IGNORECASE)
+
+
+def _detect_history_conflict(segments: dict[str, str]):
+    th = di = None
+    for loc, text in segments.items():
+        if th is None and _THYROID_RE.search(text):
+            th = ConflictSource(value="thyroid disorder", source_quote=_THYROID_RE.search(text).group(0), location=loc)
+        if di is None and _DIABETES_RE.search(text):
+            di = ConflictSource(value="diabetes / T2DM", source_quote=_DIABETES_RE.search(text).group(0), location=loc)
+    if th and di:
+        return Conflict(field="history_disagreement", sources=[th, di],
+                        note="Documented chronic condition differs across notes (thyroid disorder vs diabetes); reconcile.")
+    return None
+
+
 def verifier_node(state: AgentState) -> AgentState:
     state.step_count += 1
     downgraded = 0
@@ -123,6 +169,13 @@ def verifier_node(state: AgentState) -> AgentState:
     if uti and not any(c.field == "uti_vs_urine_culture" for c in state.summary.conflicts):
         state.summary.conflicts.append(uti)
         conflicts_found += 1
+
+    for detector, field in ((_detect_diagnosis_conflict, "principal_diagnosis_disagreement"),
+                            (_detect_history_conflict, "history_disagreement")):
+        conflict = detector(state.source_segments)
+        if conflict and not any(c.field == field for c in state.summary.conflicts):
+            state.summary.conflicts.append(conflict)
+            conflicts_found += 1
 
     obj = state.next_objective()
     if obj:

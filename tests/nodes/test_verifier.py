@@ -77,3 +77,32 @@ def test_uti_vs_negative_culture_conflict_detected():
     st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
     out = verifier_node(st)
     assert any(c.field == "uti_vs_urine_culture" for c in out.summary.conflicts)
+
+
+def test_detects_competing_principal_diagnoses():
+    st = AgentState(patient_id="p2", source_segments={
+        "summary": "Diagnosis: ACUTE GASTROENTERITIS; URINARY TRACT INFECTION",
+        "er": "Diagnosis: DKA",
+        "ct": "Impression: acute pyelonephritis",
+        "sero": "Widal: Salmonella typhi O positive"})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    c = next(c for c in out.summary.conflicts if c.field == "principal_diagnosis_disagreement")
+    labels = {s.value for s in c.sources}
+    assert len(labels) >= 3        # gastroenteritis, DKA, pyelonephritis, enteric fever
+
+
+def test_detects_history_thyroid_vs_diabetes_conflict():
+    st = AgentState(patient_id="p2", source_segments={
+        "summary": "Past History: Thyroid disorder on treatment.",
+        "adm": "K/C/O Uncontrolled T2DM on medication."})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    assert any(c.field == "history_disagreement" for c in out.summary.conflicts)
+
+
+def test_no_diagnosis_conflict_when_single_diagnosis():
+    st = AgentState(patient_id="p2", source_segments={"s": "Diagnosis: acute gastroenteritis"})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    assert not any(c.field == "principal_diagnosis_disagreement" for c in out.summary.conflicts)
