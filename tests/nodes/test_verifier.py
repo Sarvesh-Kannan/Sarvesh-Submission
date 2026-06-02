@@ -68,3 +68,12 @@ def test_sodium_conflict_captures_value_after_long_phrase():
     conflict = next(c for c in out.summary.conflicts if c.field == "serum_sodium")
     values = {round(float(s.value)) for s in conflict.sources}
     assert {128, 127, 114}.issubset(values)
+
+
+def test_uti_vs_negative_culture_conflict_detected():
+    st = AgentState(patient_id="p2", source_segments={
+        "S1": "Primary Diagnosis: URINARY TRACT INFECTION",
+        "S4": "Final Confirmed Report: NO SIGNIFICANT BACTERIURIA"})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    assert any(c.field == "uti_vs_urine_culture" for c in out.summary.conflicts)

@@ -39,6 +39,25 @@ def _verify_field(field: SourcedField, segments: dict[str, str]) -> SourcedField
 # Conflict detection: scan all segments for labeled numeric values.
 _SODIUM_RE = re.compile(r"(?:sodium|\bna\+?\b)[^0-9]{0,40}(\d{2,3}(?:\.\d+)?)", re.IGNORECASE)
 
+_UTI_RE = re.compile(r"urinary tract infection|\bUTI\b", re.IGNORECASE)
+_NEG_CULTURE_RE = re.compile(
+    r"no significant bacteriuria|no growth|sterile|<\s*10[, ]?000\s*CFU", re.IGNORECASE)
+
+
+def _detect_uti_culture_conflict(segments: dict[str, str]) -> "Conflict | None":
+    uti_hit = neg_hit = None
+    for loc, text in segments.items():
+        if uti_hit is None and _UTI_RE.search(text):
+            uti_hit = ConflictSource(value="UTI diagnosed",
+                source_quote=_UTI_RE.search(text).group(0), location=loc)
+        if neg_hit is None and _NEG_CULTURE_RE.search(text):
+            neg_hit = ConflictSource(value="urine culture negative",
+                source_quote=_NEG_CULTURE_RE.search(text).group(0), location=loc)
+    if uti_hit and neg_hit:
+        return Conflict(field="uti_vs_urine_culture", sources=[uti_hit, neg_hit],
+            note="UTI diagnosis conflicts with the urine culture result; do not reconcile automatically.")
+    return None
+
 
 def _detect_sodium_conflict(segments: dict[str, str]) -> Conflict | None:
     found: list[ConflictSource] = []
@@ -98,6 +117,11 @@ def verifier_node(state: AgentState) -> AgentState:
     sodium = _detect_sodium_conflict(state.source_segments)
     if sodium and not any(c.field == "serum_sodium" for c in state.summary.conflicts):
         state.summary.conflicts.append(sodium)
+        conflicts_found += 1
+
+    uti = _detect_uti_culture_conflict(state.source_segments)
+    if uti and not any(c.field == "uti_vs_urine_culture" for c in state.summary.conflicts):
+        state.summary.conflicts.append(uti)
         conflicts_found += 1
 
     obj = state.next_objective()
