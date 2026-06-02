@@ -1,0 +1,63 @@
+# app/ingest.py
+"""Read a patient's source folder into labeled text segments. Prefers a provided
+`.md` extraction; falls back to pdfplumber on `source.pdf`. If PDF text is too
+short (scanned/garbled), we keep whatever we got and let downstream nodes mark
+fields MISSING rather than inventing content."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+_HEADER_RE = re.compile(r"^#{1,6}\s*(.+?)\s*$", re.MULTILINE)
+_MIN_PDF_CHARS = 200
+
+
+def segment_text(text: str) -> dict[str, str]:
+    """Split markdown-ish text into {header: body} segments."""
+    matches = list(_HEADER_RE.finditer(text))
+    if not matches:
+        return {"document": text.strip()} if text.strip() else {}
+    segments: dict[str, str] = {}
+    for i, m in enumerate(matches):
+        header = m.group(1).strip()
+        start = m.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        body = text[start:end].strip()
+        if body:
+            # de-duplicate repeated headers by suffixing
+            key = header
+            n = 2
+            while key in segments:
+                key = f"{header} ({n})"
+                n += 1
+            segments[key] = body
+    return segments
+
+
+def _read_pdf(pdf_path: Path) -> str:
+    try:
+        import pdfplumber
+    except ImportError:
+        return ""
+    text_parts: list[str] = []
+    try:
+        with pdfplumber.open(str(pdf_path)) as pdf:
+            for page in pdf.pages:
+                text_parts.append(page.extract_text() or "")
+    except Exception:
+        return ""
+    return "\n".join(text_parts)
+
+
+def extract_segments(patient_dir) -> dict[str, str]:
+    """Return labeled segments for a patient folder, or {} if nothing readable."""
+    patient_dir = Path(patient_dir)
+    md = patient_dir / "source_notes.md"
+    if md.exists():
+        return segment_text(md.read_text(encoding="utf-8"))
+    pdf = patient_dir / "source.pdf"
+    if pdf.exists():
+        text = _read_pdf(pdf)
+        if len(text) >= _MIN_PDF_CHARS:
+            return segment_text(text)
+    return {}
