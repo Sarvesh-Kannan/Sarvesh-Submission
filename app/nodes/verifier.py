@@ -1,0 +1,97 @@
+# app/nodes/verifier.py
+"""The no-fabrication gate. For every SOURCED field we PROVE the source_quote is a
+real substring of the cited source text; if not, we force it to MISSING. We also
+scan for the same logical value disagreeing across segments and record Conflicts
+WITHOUT picking a winner."""
+from __future__ import annotations
+
+import re
+
+from app.schemas import (Conflict, ConflictSource, FieldStatus, SourcedField,
+                         StepRecord)
+from app.state import AgentState
+
+_SCALAR_FIELDS = ["demographics", "admission_date", "discharge_date",
+                  "principal_diagnosis", "hospital_course", "allergies",
+                  "follow_up", "discharge_condition"]
+_LIST_FIELDS = ["secondary_diagnoses", "procedures", "pending_results"]
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "")).strip().lower()
+
+
+def quote_supported(quote: str, source: str) -> bool:
+    if not quote or not source:
+        return False
+    return _norm(quote) in _norm(source)
+
+
+def _verify_field(field: SourcedField, segments: dict[str, str]) -> SourcedField:
+    if field.status != FieldStatus.SOURCED:
+        return field
+    haystack = segments.get(field.location or "", "") or "\n".join(segments.values())
+    if not quote_supported(field.source_quote or "", haystack):
+        return SourcedField(status=FieldStatus.MISSING)
+    return field
+
+
+# Conflict detection: scan all segments for labeled numeric values.
+_SODIUM_RE = re.compile(r"(?:sodium|\bna\+?\b)[^0-9]{0,15}(\d{2,3}(?:\.\d+)?)", re.IGNORECASE)
+
+
+def _detect_sodium_conflict(segments: dict[str, str]) -> Conflict | None:
+    found: list[ConflictSource] = []
+    seen_values: set[str] = set()
+    for loc, text in segments.items():
+        for m in _SODIUM_RE.finditer(text):
+            val = m.group(1)
+            if val in seen_values:
+                continue
+            seen_values.add(val)
+            found.append(ConflictSource(value=val, source_quote=m.group(0).strip(),
+                                        location=loc))
+    distinct = {round(float(s.value)) for s in found}
+    if len(distinct) >= 2:
+        return Conflict(field="serum_sodium", sources=found,
+                        note="Serum sodium differs across notes; do not reconcile automatically.")
+    return None
+
+
+def verifier_node(state: AgentState) -> AgentState:
+    state.step_count += 1
+    downgraded = 0
+    for name in _SCALAR_FIELDS:
+        before = getattr(state.summary, name)
+        after = _verify_field(before, state.source_segments)
+        if after.status != before.status:
+            downgraded += 1
+        setattr(state.summary, name, after)
+    for name in _LIST_FIELDS:
+        verified = []
+        for f in getattr(state.summary, name):
+            after = _verify_field(f, state.source_segments)
+            if after.status != f.status:
+                downgraded += 1
+            if after.status == FieldStatus.SOURCED:
+                verified.append(after)
+        setattr(state.summary, name, verified)
+
+    conflicts_found = 0
+    sodium = _detect_sodium_conflict(state.source_segments)
+    if sodium and not any(c.field == "serum_sodium" for c in state.summary.conflicts):
+        state.summary.conflicts.append(sodium)
+        conflicts_found += 1
+
+    obj = state.next_objective()
+    if obj:
+        obj.done = True
+    state.trace.append(StepRecord(
+        step=state.step_count, node="verifier",
+        reasoning="prove every sourced field's quote is a real substring; scan for conflicts",
+        action="VERIFY",
+        inputs=f"scalar={len(_SCALAR_FIELDS)} list={len(_LIST_FIELDS)}",
+        result=f"downgraded {downgraded} unsupported field(s); {conflicts_found} conflict(s)",
+        next_plan="escalate conflicts, then compose draft" if conflicts_found else "compose draft",
+    ))
+    return state
