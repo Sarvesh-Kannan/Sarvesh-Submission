@@ -28,7 +28,8 @@ def test_patient2_runs_and_flags_sodium_conflict(tmp_path):
     graph = build_graph(deps)
     segments = extract_segments(PATIENT2)
     final = AgentState.model_validate(graph.invoke(
-        AgentState(patient_id="patient_2", source_segments=segments)))
+        AgentState(patient_id="patient_2", source_segments=segments),
+        config={"recursion_limit": 50}))
     # Sodium appears as 128 / 127 / 114 across notes -> must be flagged, not picked.
     assert any(c.field == "serum_sodium" for c in final.summary.conflicts)
     md = render_markdown(final.summary)

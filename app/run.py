@@ -35,7 +35,7 @@ def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
     graph = build_graph(deps)
     state = AgentState(patient_id=patient_dir.name, source_segments=segments,
                        max_steps=max_steps, fault_injection=fault_injection)
-    final = AgentState.model_validate(graph.invoke(state))
+    final = AgentState.model_validate(graph.invoke(state, config={"recursion_limit": 50}))
     write_trace(final.trace, out_dir / "traces" / f"{patient_dir.name}_trace.md",
                 out_dir / "traces" / f"{patient_dir.name}_trace.jsonl")
     print(f"[{patient_dir.name}] status={final.status} steps={final.step_count} "
