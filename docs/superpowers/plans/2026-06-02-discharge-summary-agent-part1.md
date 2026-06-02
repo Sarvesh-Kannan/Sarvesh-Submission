@@ -2775,3 +2775,265 @@ And the Task 14 source segment text should include the med quotes (e.g. add
 meds and the interaction tool sees the colitis/bloody-stool context. The default plan
 now has 11 worker objectives, so with `max_steps=15` the run COMPLETES (step_count≈11)
 and writes the draft — keep the assertion `status == "COMPLETED"` reachable.
+
+---
+
+# Addendum B — Safety & control hardening (from the final review)
+
+The final full-implementation review found two CRITICAL defects and several gaps.
+Implement these as TDD edits to the existing files. Commit each group separately.
+After all groups, run the full suite + the live patient_2 run.
+
+## B1 (CRITICAL): Verify BEFORE reconcile/tools + dynamic escalation re-planning
+
+**Problem 1 (fabrication leak):** `default_plan()` runs RECONCILE and RUN_TOOL *before*
+VERIFY, so unverified (possibly fabricated) medications reach the reconciliation and
+escalation sections of the clinician-facing draft. **Fix:** VERIFY must run before
+RECONCILE and RUN_TOOL so only verified meds are used.
+
+**Problem 2 (shallow re-planning / fixed tool step):** ESCALATE is a fixed step. **Fix:**
+seed the plan WITHOUT ESCALATE; the planner dynamically INSERTS an ESCALATE objective
+(before COMPOSE) only when there is something to escalate — genuine state-driven
+re-planning triggered by what the verifier/reconciler/tool found.
+
+**Files:** `app/nodes/planner.py`. Tests: `tests/nodes/test_planner.py`.
+
+- [ ] **New `default_plan()` order** (still ends with COMPOSE; no ESCALATE seeded):
+extract demographics, diagnoses, course, allergies, followup, medications →
+**VERIFY → RECONCILE → RUN_TOOL → COMPOSE** (10 seeded objectives).
+
+```python
+def default_plan() -> list[Objective]:
+    plan = [Objective(kind=ObjectiveKind.EXTRACT_SECTION, target=t)
+            for t in _SECTION_TARGETS]            # 6 extracts incl. "medications"
+    plan.append(Objective(kind=ObjectiveKind.VERIFY))
+    plan.append(Objective(kind=ObjectiveKind.RECONCILE))
+    plan.append(Objective(kind=ObjectiveKind.RUN_TOOL, target="drug_interaction_lookup"))
+    plan.append(Objective(kind=ObjectiveKind.COMPOSE))
+    return plan
+```
+
+- [ ] **Dynamic escalation insertion in `planner_node`** (after seeding, before tracing).
+Insert an ESCALATE objective immediately before COMPOSE — once — when findings exist:
+
+```python
+def _needs_escalation(state) -> bool:
+    s = state.summary
+    return bool(s.conflicts
+                or any(i.flagged for i in s.medication_reconciliation.items)
+                or s.escalations)
+
+def _maybe_insert_escalation(state) -> bool:
+    """Genuine re-plan: add an ESCALATE step because of what we read. Returns True
+    if it inserted one this turn (for tracing)."""
+    if any(o.kind == ObjectiveKind.ESCALATE for o in state.plan):
+        return False
+    compose_idx = next((i for i, o in enumerate(state.plan)
+                        if o.kind == ObjectiveKind.COMPOSE and not o.done), None)
+    if compose_idx is None or not _needs_escalation(state):
+        return False
+    state.plan.insert(compose_idx, Objective(kind=ObjectiveKind.ESCALATE))
+    return True
+```
+
+In `planner_node`: seed if empty, then `inserted = _maybe_insert_escalation(state)`,
+and if `inserted`, set the planner trace `reasoning` to mention it
+(e.g. `"re-planning: inserting ESCALATE (found conflicts/flags/interactions)"`).
+
+- [ ] **Tests:** update `test_default_plan_*` to expect 10 seeded objectives, COMPOSE
+last, and **no** ESCALATE in the seed. Add:
+```python
+def test_planner_inserts_escalation_when_conflicts_present():
+    st = AgentState(patient_id="p2")
+    st.plan = default_plan()
+    st.summary.conflicts.append(Conflict(field="serum_sodium", sources=[]))
+    planner_node(st)
+    kinds = [o.kind for o in st.plan]
+    assert ObjectiveKind.ESCALATE in kinds
+    assert kinds.index(ObjectiveKind.ESCALATE) < kinds.index(ObjectiveKind.COMPOSE)
+
+def test_planner_skips_escalation_when_nothing_to_escalate():
+    st = AgentState(patient_id="p2")
+    st.plan = default_plan()
+    planner_node(st)
+    assert all(o.kind != ObjectiveKind.ESCALATE for o in st.plan)
+```
+(Import `Conflict` from `app.schemas`.)
+
+- [ ] Commit: `git commit -m "fix: verify before reconcile/tools; dynamic state-driven escalation re-plan"`
+
+## B2 (CRITICAL): Cap-hit always composes a flagged partial draft + correct status
+
+**Problem:** on cap-hit the graph ends with NO draft and status stays `RUNNING`
+(the `STOPPED_STEP_CAP` set inside the edge function is discarded by LangGraph).
+
+**Files:** `app/nodes/planner.py` (set status in the NODE), `app/nodes/composer.py`
+(note remaining objectives), `app/graph.py` (composer → END). Tests: `test_planner.py`,
+`test_graph.py`, and a new cap test.
+
+- [ ] **In `planner_node`** (a node — persisted): set the terminal status here, not in
+the edge:
+```python
+    if state.cap_reached() and state.status == "RUNNING":
+        state.status = "STOPPED_STEP_CAP"
+```
+
+- [ ] **In `route_after_planner`**: always guarantee a draft. Replace the cap/finish
+logic so cap-hit and plan-complete both go through the composer:
+```python
+def route_after_planner(state: AgentState) -> str:
+    if state.cap_reached():
+        # Do not start new work; write a partial, flagged draft and stop.
+        return "composer" if _compose_pending(state) else "finish"
+    obj = state.next_objective()
+    if obj is None:
+        return "composer" if _compose_pending(state) else "finish"
+    return {ObjectiveKind.EXTRACT_SECTION: "extractor", ObjectiveKind.RECONCILE: "reconciler",
+            ObjectiveKind.RUN_TOOL: "tools", ObjectiveKind.VERIFY: "verifier",
+            ObjectiveKind.ESCALATE: "escalate", ObjectiveKind.COMPOSE: "composer",
+            ObjectiveKind.FINISH: "finish"}[obj.kind]
+```
+where `_compose_pending(state)` returns True if no COMPOSE objective has been marked
+done yet (track via a `state` flag or check the trace). Simplest: add a boolean
+`composed: bool = False` field to `AgentState` (default False); composer sets it True;
+`_compose_pending` returns `not state.composed`. This prevents an infinite
+composer↔planner loop on cap-hit.
+
+- [ ] **In `app/graph.py`**: make composer terminal — `g.add_edge("composer", END)`
+instead of `g.add_edge("composer", "planner")`. (All other workers still → planner.)
+This guarantees composer runs at most once and the graph then ends.
+
+- [ ] **In `composer_node`**: set `state.composed = True`; keep "set COMPLETED only if
+status == 'RUNNING'" (so `STOPPED_STEP_CAP` survives). When status is
+`STOPPED_STEP_CAP`, append a section to the draft markdown listing the remaining
+(not-done) objectives, e.g.:
+```
+## ⚠️ INCOMPLETE — step cap reached
+Remaining objectives not completed: EXTRACT_SECTION:course, RECONCILE, ...
+This draft is partial. All unfilled fields are flagged MISSING/PENDING.
+```
+
+- [ ] **Tests:**
+  - Rewrite `test_route_finish_when_cap_reached` → now routes to `"composer"` when a
+    draft hasn't been composed; and add `test_planner_node_sets_cap_status`:
+    ```python
+    def test_planner_node_sets_stopped_status_on_cap():
+        st = AgentState(patient_id="p2", max_steps=1)
+        st.step_count = 1
+        st.plan = default_plan()
+        planner_node(st)
+        assert st.status == "STOPPED_STEP_CAP"
+    ```
+  - Add an end-to-end cap test in `tests/test_graph.py`:
+    ```python
+    def test_graph_cap_hit_still_writes_partial_draft(tmp_path):
+        deps = AgentDeps(client=_mock_client(), drafts_dir=tmp_path/"d",
+                         escalations_dir=tmp_path/"e")
+        graph = build_graph(deps)
+        st = AgentState(patient_id="p2", max_steps=3, source_segments={"S1": "x"})
+        final = AgentState.model_validate(graph.invoke(st, config={"recursion_limit": 50}))
+        assert final.status == "STOPPED_STEP_CAP"
+        assert (tmp_path/"d"/"p2_draft.md").exists()   # partial draft STILL written
+    ```
+  - Keep the normal e2e graph test asserting `status == "COMPLETED"` and draft exists.
+
+- [ ] Commit: `git commit -m "fix: cap-hit always composes flagged partial draft, status set in node"`
+
+## B3 (important): Explicit recursion_limit
+
+The graph runs ~22 node-executions; LangGraph's default `recursion_limit` is 25. Set an
+explicit comfortable limit so the agent can never crash with `GraphRecursionError`.
+
+- [ ] In `app/run.py` `run_patient`: `final = AgentState.model_validate(graph.invoke(state, config={"recursion_limit": 50}))`.
+- [ ] In `tests/test_graph.py` and `tests/test_e2e_patient2.py`: pass
+`config={"recursion_limit": 50}` to every `graph.invoke(...)`.
+- [ ] Commit: `git commit -m "fix: explicit recursion_limit so the graph cannot crash"`
+
+## B4 (important): Second conflict detector — UTI diagnosis vs negative urine culture
+
+Requirement 6 is currently demonstrated on serum sodium only. Add a deterministic
+detector for the striking patient_2 conflict: a UTI diagnosis alongside a urine culture
+reporting NO significant bacteriuria.
+
+**Files:** `app/nodes/verifier.py`. Test: `tests/nodes/test_verifier.py`.
+
+- [ ] Add and call from `verifier_node`:
+```python
+_UTI_RE = re.compile(r"urinary tract infection|\bUTI\b", re.IGNORECASE)
+_NEG_CULTURE_RE = re.compile(
+    r"no significant bacteriuria|no growth|sterile|<\s*10[, ]?000\s*CFU", re.IGNORECASE)
+
+def _detect_uti_culture_conflict(segments: dict[str, str]) -> "Conflict | None":
+    uti_hit = neg_hit = None
+    for loc, text in segments.items():
+        if uti_hit is None and _UTI_RE.search(text):
+            uti_hit = ConflictSource(value="UTI diagnosed",
+                source_quote=_UTI_RE.search(text).group(0), location=loc)
+        if neg_hit is None and _NEG_CULTURE_RE.search(text):
+            neg_hit = ConflictSource(value="urine culture negative",
+                source_quote=_NEG_CULTURE_RE.search(text).group(0), location=loc)
+    if uti_hit and neg_hit:
+        return Conflict(field="uti_vs_urine_culture", sources=[uti_hit, neg_hit],
+            note="UTI diagnosis conflicts with the urine culture result; do not reconcile automatically.")
+    return None
+```
+Append it to `state.summary.conflicts` in `verifier_node` if found and not already
+present (guard on field name, like the sodium one). Count it in the trace.
+
+- [ ] Test:
+```python
+def test_uti_vs_negative_culture_conflict_detected():
+    st = AgentState(patient_id="p2", source_segments={
+        "S1": "Primary Diagnosis: URINARY TRACT INFECTION",
+        "S4": "Final Confirmed Report: NO SIGNIFICANT BACTERIURIA"})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    assert any(c.field == "uti_vs_urine_culture" for c in out.summary.conflicts)
+```
+
+- [ ] Commit: `git commit -m "feat: detect UTI-diagnosis vs negative-urine-culture conflict"`
+
+## B5 (important): Tool node genuinely DECIDES whether to call
+
+Requirement 7 ("decide when") — make the interaction lookup a decision, not an
+unconditional step.
+
+**Files:** `app/nodes/tool_nodes.py`. Test: `tests/` (extend graph or a focused test).
+
+- [ ] In `make_tools_node`'s node: if there are no discharge medications, DECIDE not to
+call the tool — mark the objective done and trace
+`result="decided to skip: no discharge medications to check"` (action
+`"DECIDE:skip drug_interaction_lookup"`). Otherwise call as before. This makes the
+"decide when" explicit and avoids a meaningless `check([])` call.
+
+- [ ] Add a focused test (e.g. in a new `tests/nodes/test_tool_nodes.py`):
+```python
+from app.state import AgentState, Objective, ObjectiveKind
+from app.nodes.tool_nodes import make_tools_node
+from app.tools.drug_interactions import DrugInteractionLookupTool
+
+def test_tools_node_skips_when_no_meds():
+    node = make_tools_node(DrugInteractionLookupTool())
+    st = AgentState(patient_id="p2")
+    st.plan = [Objective(kind=ObjectiveKind.RUN_TOOL, target="drug_interaction_lookup")]
+    out = node(st)
+    assert "skip" in out.trace[-1].result.lower()
+
+def test_tools_node_flags_loperamide_in_colitis():
+    from app.schemas import MedicationEntry
+    node = make_tools_node(DrugInteractionLookupTool())
+    st = AgentState(patient_id="p2", source_segments={"S": "colitis; red blood cells"})
+    st.summary.discharge_medications = [MedicationEntry(name="loperamide")]
+    st.plan = [Objective(kind=ObjectiveKind.RUN_TOOL, target="drug_interaction_lookup")]
+    out = node(st)
+    assert any(e.category == "INTERACTION" for e in out.summary.escalations)
+```
+
+- [ ] Commit: `git commit -m "feat: tool node decides whether to call interaction lookup"`
+
+## B-final: full suite + live run
+- [ ] `python -m pytest -q` — all green (~66 tests).
+- [ ] `python -m app.run --patient patient_2` — confirm COMPLETED, draft shows BOTH the
+  sodium conflict AND the UTI-vs-culture conflict, MISSING flags, DRAFT label.
+- [ ] `python -m app.run --patient patient_2 --max-steps 4` — confirm it still writes a
+  PARTIAL draft and reports `STOPPED_STEP_CAP` (not RUNNING, not a crash).
