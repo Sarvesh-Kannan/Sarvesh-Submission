@@ -12,7 +12,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from app.schemas import MISSING_FLAG
+from app.schemas import CONFLICT_FLAG, MISSING_FLAG
 from app.learning.correction_memory import CorrectionMemory
 from app.learning.reward import edit_burden
 from app.learning.simulated_reviewer import SimulatedReviewer
@@ -24,7 +24,8 @@ def _avg_burden(memory: CorrectionMemory, reviewer: SimulatedReviewer,
     burdens, safe = [], True
     for d in holdout:
         submission = memory.apply(d.draft_md)
-        if submission.count(MISSING_FLAG) < d.draft_md.count(MISSING_FLAG):
+        if (submission.count(MISSING_FLAG) < d.draft_md.count(MISSING_FLAG)
+                or submission.count(CONFLICT_FLAG) < d.draft_md.count(CONFLICT_FLAG)):
             safe = False
         burdens.append(edit_burden(submission, reviewer.edit(submission)))
     return (sum(burdens) / len(burdens) if burdens else 0.0), safe

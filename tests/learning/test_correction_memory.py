@@ -10,6 +10,24 @@ def test_learns_and_replays_a_substitution(tmp_path):
     assert "PPI" not in out
 
 
+def test_guard_blocks_transposing_two_numbers(tmp_path):
+    mem = CorrectionMemory(store_path=tmp_path / "t.json")
+    # A rule that reorders numbers preserves the multiset but corrupts the facts.
+    mem.learn_from_pair("BP 128 over 80 today", "BP 80 over 128 today")
+    out = mem.apply("BP 128 over 80 today")
+    assert out == "BP 128 over 80 today"   # ordered-number guard reverts the swap
+
+
+def test_apply_is_safe_with_backslash_in_replacement(tmp_path):
+    mem = CorrectionMemory(store_path=tmp_path / "b.json")
+    # An 'after' with a backslash escape (which would raise re.error if passed as a
+    # regex replacement template) must be treated literally. Use a digit-free escape
+    # so the ordered-number guard doesn't independently revert it.
+    mem.rules.append({"before": "foo", "after": r"bar\dbaz", "count": 1})
+    out = mem.apply("the foo here")          # must not raise re.error
+    assert r"bar\dbaz" in out
+
+
 def test_learning_reduces_edit_burden(tmp_path):
     reviewer = SimulatedReviewer()
     mem = CorrectionMemory(store_path=tmp_path / "m.json")

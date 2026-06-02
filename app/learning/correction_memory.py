@@ -55,25 +55,28 @@ class CorrectionMemory:
         candidate = draft
         # longest 'before' first so multi-word rules win over their fragments
         for r in sorted(self.rules, key=lambda r: len(r["before"]), reverse=True):
+            # replacement passed as a function so backslashes in `after` (e.g. "\1")
+            # are treated literally, never as regex group references.
             candidate = re.sub(rf"\b{re.escape(r['before'])}\b",
-                               r["after"], candidate)
+                               lambda _m, _a=r["after"]: _a, candidate)
         candidate = re.sub(r"[ \t]{2,}", " ", candidate)
         if not self._safe(draft, candidate):
             return draft                      # guard: never degrade safety/coverage
         return candidate
 
     def _safe(self, original: str, candidate: str) -> bool:
-        """Reject edits that drop a safety flag, conflict/escalation marker, or number."""
+        """Reject edits that drop a safety flag, conflict/escalation marker, or number.
+
+        Numbers are compared as an ORDERED sequence, not just a multiset: the
+        post-editor may rephrase prose but must leave every numeric value exactly
+        where it is. This blocks dropping a number AND transposing two numbers
+        (e.g. swapping a sodium and a creatinine value, or reordering a BP)."""
         if candidate.count(MISSING_FLAG) < original.count(MISSING_FLAG):
             return False
         if candidate.count(CONFLICT_FLAG) < original.count(CONFLICT_FLAG):
             return False
-        orig_nums = sorted(_NUM.findall(original))
-        cand_nums = sorted(_NUM.findall(candidate))
-        # every number in the original must still be present in the candidate
-        for n in orig_nums:
-            if cand_nums.count(n) < orig_nums.count(n):
-                return False
+        if _NUM.findall(original) != _NUM.findall(candidate):
+            return False
         return True
 
     # ---- retrieval (RAG view) ------------------------------------------
