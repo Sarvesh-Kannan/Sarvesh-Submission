@@ -4,7 +4,6 @@ check (resiliently) and stores findings; `escalate_node` pushes conflicts,
 interactions, and flagged med changes into the escalation sink + summary."""
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Callable
 
 from app.schemas import Escalation, StepRecord
@@ -58,6 +57,9 @@ def _derive_context(state: AgentState) -> dict:
 def make_escalate_node(sink: ClinicianEscalationAction) -> Callable[[AgentState], AgentState]:
     def escalate_node(state: AgentState) -> AgentState:
         state.step_count += 1
+        # Snapshot pre-existing escalations (INTERACTION items from tools_node)
+        # BEFORE we append new ones, so newly-added items can never be double-persisted.
+        pre_existing = list(state.summary.escalations)
         raised = 0
         # Conflicts -> escalations
         for c in state.summary.conflicts:
@@ -76,10 +78,12 @@ def make_escalate_node(sink: ClinicianEscalationAction) -> Callable[[AgentState]
                 state.summary.escalations.append(esc)
                 sink.raise_escalation(esc)
                 raised += 1
-        # Pre-existing interaction escalations -> persist to sink
-        for esc in state.summary.escalations:
+        # Pre-existing interaction escalations -> persist to sink (iterate snapshot,
+        # not live list, to prevent double-persisting any newly-added items above).
+        for esc in pre_existing:
             if esc.category == "INTERACTION":
                 sink.raise_escalation(esc)
+                raised += 1
         obj = state.next_objective()
         if obj:
             obj.done = True

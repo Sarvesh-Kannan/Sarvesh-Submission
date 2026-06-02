@@ -35,7 +35,7 @@ def test_graph_runs_end_to_end_without_exceeding_cap(tmp_path):
     final = graph.invoke(st)
     final = AgentState.model_validate(final)
     assert final.step_count <= final.max_steps
-    assert final.status in ("COMPLETED", "STOPPED_STEP_CAP")
+    assert final.status == "COMPLETED"
     assert (tmp_path / "drafts" / "p2_draft.md").exists()
 
 

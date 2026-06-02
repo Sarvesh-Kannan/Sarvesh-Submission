@@ -9,6 +9,7 @@ def test_default_plan_covers_all_sections_then_verify_compose():
     assert ObjectiveKind.VERIFY in kinds
     assert ObjectiveKind.COMPOSE in kinds
     assert kinds[-1] == ObjectiveKind.COMPOSE
+    assert len(plan) == 11
 
 
 def test_planner_seeds_plan_when_empty():
