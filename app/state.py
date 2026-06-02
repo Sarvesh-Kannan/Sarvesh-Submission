@@ -9,7 +9,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from app.schemas import DischargeSummary, StepRecord
+from app.schemas import DischargeSummary, MedicationEntry, StepRecord
 
 
 class ObjectiveKind(str, Enum):
@@ -31,6 +31,7 @@ class Objective(BaseModel):
 class AgentState(BaseModel):
     patient_id: str
     source_segments: dict[str, str] = Field(default_factory=dict)
+    admission_medications: list[MedicationEntry] = Field(default_factory=list)
     plan: list[Objective] = Field(default_factory=list)
     step_count: int = 0
     max_steps: int = 15

@@ -30,3 +30,8 @@ def test_cap_reached():
     st = AgentState(patient_id="p2", max_steps=2)
     st.step_count = 2
     assert st.cap_reached()
+
+
+def test_state_has_admission_medications_list():
+    st = AgentState(patient_id="p2")
+    assert st.admission_medications == []
