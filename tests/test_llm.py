@@ -28,3 +28,23 @@ def test_mock_backend_is_deterministic():
     out2 = client.complete_json("greet", "hello")
     assert out1 == out2 == {"echo": "ok"}
     assert handler_called["n"] == 2
+
+
+def test_vision_mock_backend_is_deterministic():
+    client = LLMClient(backend="mock")
+    seen = {}
+    def handler(prompt, images):
+        seen["n_images"] = len(images)
+        return "DOCUMENT TYPE: lab\nSodium 127 mmol/L"
+    client.register_vision_mock("transcribe", handler)
+    assert client.has_vision_mock("transcribe")
+    out = client.complete_vision("transcribe", "transcribe this", [b"img1", b"img2"])
+    assert "Sodium 127" in out
+    assert seen["n_images"] == 2
+
+
+def test_vision_unregistered_task_raises():
+    import pytest
+    client = LLMClient(backend="mock")
+    with pytest.raises(KeyError):
+        client.complete_vision("transcribe", "p", [b"x"])

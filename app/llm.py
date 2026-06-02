@@ -49,6 +49,7 @@ class LLMClient:
         self.backend = resolve_backend(backend)
         self.model = model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
         self._mocks: dict[str, Callable[[str], dict]] = {}
+        self._vision_mocks: dict[str, Callable] = {}
 
     def register_mock(self, task: str, handler: Callable[[str], dict]) -> None:
         self._mocks[task] = handler
@@ -69,6 +70,37 @@ class LLMClient:
         if not result.ok:
             return None
         return extract_json(result.value)
+
+    def register_vision_mock(self, task: str, handler) -> None:
+        self._vision_mocks[task] = handler
+
+    def has_vision_mock(self, task: str) -> bool:
+        return task in self._vision_mocks
+
+    def complete_vision(self, task: str, prompt: str, images: list[bytes],
+                        retries: int = 3) -> Optional[str]:
+        if self.backend == "mock":
+            handler = self._vision_mocks.get(task)
+            if handler is None:
+                raise KeyError(f"no vision mock registered for task '{task}'")
+            return handler(prompt, images)
+        result = call_with_resilience(
+            lambda: self._anthropic_vision(prompt, images),
+            retries=retries, timeout_s=180.0, empty_is_failure=True)
+        return result.value if result.ok else None
+
+    def _anthropic_vision(self, prompt: str, images: list[bytes]) -> str:
+        import base64
+        import anthropic
+        client = anthropic.Anthropic(timeout=120.0)
+        content = [{"type": "image", "source": {"type": "base64",
+                    "media_type": "image/png",
+                    "data": base64.standard_b64encode(img).decode()}}
+                   for img in images]
+        content.append({"type": "text", "text": prompt})
+        msg = client.messages.create(model=self.model, max_tokens=4000,
+                                     messages=[{"role": "user", "content": content}])
+        return "".join(b.text for b in msg.content if b.type == "text")
 
     def _anthropic_call(self, prompt: str) -> str:
         import anthropic
