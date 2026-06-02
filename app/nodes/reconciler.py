@@ -44,8 +44,9 @@ def reconcile(admission: list[MedicationEntry], discharge: list[MedicationEntry]
 
 def reconciler_node(state: AgentState) -> AgentState:
     state.step_count += 1
-    recon = state.summary.medication_reconciliation
-    items = recon.items  # may have been pre-populated; otherwise empty
+    items = reconcile(state.admission_medications,
+                      state.summary.discharge_medications, reasons={})
+    state.summary.medication_reconciliation.items = items
     flagged = sum(1 for i in items if i.flagged)
     obj = state.next_objective()
     if obj:
