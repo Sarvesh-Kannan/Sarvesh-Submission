@@ -17,6 +17,22 @@ def make_tools_node(tool: DrugInteractionLookupTool) -> Callable[[AgentState], A
     def tools_node(state: AgentState) -> AgentState:
         state.step_count += 1
         meds = [m.name for m in state.summary.discharge_medications]
+
+        # DECIDE whether to call the tool — skip if there are no discharge medications.
+        if not meds:
+            action = "DECIDE:skip drug_interaction_lookup"
+            result = "decided to skip: no discharge medications to check"
+            obj = state.next_objective()
+            if obj:
+                obj.done = True
+            state.trace.append(StepRecord(
+                step=state.step_count, node="tools",
+                reasoning="no discharge medications present; skipping interaction lookup",
+                action=action,
+                inputs="meds=[] context={}",
+                result=result, next_plan="escalate if needed"))
+            return state
+
         context = _derive_context(state)
         res = call_with_resilience(
             lambda: tool.check(meds, context), retries=3, timeout_s=5.0,
