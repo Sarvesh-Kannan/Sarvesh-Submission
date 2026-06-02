@@ -40,6 +40,7 @@ class AgentState(BaseModel):
     status: str = "RUNNING"
     fault_injection: bool = False
     last_route: Optional[str] = None
+    composed: bool = False
 
     def model_post_init(self, __context) -> None:
         if self.summary is None:
