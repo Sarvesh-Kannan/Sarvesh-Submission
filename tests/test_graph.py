@@ -32,7 +32,7 @@ def test_graph_runs_end_to_end_without_exceeding_cap(tmp_path):
     st = AgentState(patient_id="p2", max_steps=15, source_segments={
         "SECTION 1": ("Primary Diagnosis: ACUTE GASTROENTERITIS WITH DEHYDRATION. "
                       "Meropenem ... Loperamide ... colitis ... red blood cells")})
-    final = graph.invoke(st)
+    final = graph.invoke(st, config={"recursion_limit": 50})
     final = AgentState.model_validate(final)
     assert final.step_count <= final.max_steps
     assert final.status == "COMPLETED"
@@ -46,5 +46,15 @@ def test_graph_produces_sourced_principal_diagnosis(tmp_path):
     st = AgentState(patient_id="p2", source_segments={
         "SECTION 1": ("Primary Diagnosis: ACUTE GASTROENTERITIS WITH DEHYDRATION. "
                       "Meropenem ... Loperamide ... colitis ... red blood cells")})
-    final = AgentState.model_validate(graph.invoke(st))
+    final = AgentState.model_validate(graph.invoke(st, config={"recursion_limit": 50}))
     assert final.summary.principal_diagnosis.value.startswith("Acute gastroenteritis")
+
+
+def test_graph_cap_hit_still_writes_partial_draft(tmp_path):
+    deps = AgentDeps(client=_mock_client(), drafts_dir=tmp_path / "d",
+                     escalations_dir=tmp_path / "e")
+    graph = build_graph(deps)
+    st = AgentState(patient_id="p2", max_steps=3, source_segments={"S1": "x"})
+    final = AgentState.model_validate(graph.invoke(st, config={"recursion_limit": 50}))
+    assert final.status == "STOPPED_STEP_CAP"
+    assert (tmp_path / "d" / "p2_draft.md").exists()   # partial draft STILL written

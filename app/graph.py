@@ -45,6 +45,8 @@ def build_graph(deps: AgentDeps):
         "verifier": "verifier", "escalate": "escalate", "composer": "composer",
         "finish": END,
     })
-    for worker in ("extractor", "reconciler", "tools", "verifier", "escalate", "composer"):
+    for worker in ("extractor", "reconciler", "tools", "verifier", "escalate"):
         g.add_edge(worker, "planner")
+    # composer is terminal: once it runs, the graph ends.
+    g.add_edge("composer", END)
     return g.compile()

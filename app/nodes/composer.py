@@ -90,6 +90,19 @@ def render_markdown(s: DischargeSummary) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _incomplete_section(state: AgentState) -> str:
+    """Build the INCOMPLETE section listing not-done objectives (for cap-hit drafts)."""
+    remaining = [
+        f"{o.kind.value}" + (f":{o.target}" if o.target else "")
+        for o in state.plan if not o.done
+    ]
+    lines = ["\n## ⚠️ INCOMPLETE — step cap reached"]
+    remaining_str = ", ".join(remaining) if remaining else "(none listed)"
+    lines.append(f"Remaining objectives not completed: {remaining_str}")
+    lines.append("This draft is partial. All unfilled fields are flagged MISSING/PENDING.")
+    return "\n".join(lines) + "\n"
+
+
 def make_composer_node(drafts_dir):
     drafts_dir = Path(drafts_dir)
 
@@ -97,14 +110,19 @@ def make_composer_node(drafts_dir):
         state.step_count += 1
         drafts_dir.mkdir(parents=True, exist_ok=True)
         md = render_markdown(state.summary)
+        # Append INCOMPLETE section when cap was hit.
+        if state.status == "STOPPED_STEP_CAP":
+            md = md.rstrip("\n") + "\n" + _incomplete_section(state)
         (drafts_dir / f"{state.patient_id}_draft.md").write_text(md, encoding="utf-8")
         (drafts_dir / f"{state.patient_id}_draft.json").write_text(
             json.dumps(state.summary.model_dump(), indent=2, default=str), encoding="utf-8")
         obj = state.next_objective()
         if obj:
             obj.done = True
+        # Keep STOPPED_STEP_CAP if already set; only upgrade RUNNING → COMPLETED.
         if state.status == "RUNNING":
             state.status = "COMPLETED"
+        state.composed = True
         state.trace.append(StepRecord(
             step=state.step_count, node="composer",
             reasoning="assemble verified fields into required sections",
