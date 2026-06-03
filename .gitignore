@@ -12,6 +12,7 @@ venv/
 
 # Data (synthetic + real source notes are kept locally, not committed)
 data/patients/**/*.pdf
+data/patients/**/_vision_cache*.json
 outputs/
 
 # OS / editor
