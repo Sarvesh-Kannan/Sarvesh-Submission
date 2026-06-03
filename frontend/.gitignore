@@ -4,3 +4,7 @@ out/
 .env.local
 *.tsbuildinfo
 next-env.d.ts
+
+# local screenshot artifacts (regenerate via scripts/shoot.mjs)
+ehr_*.png
+*_shot.png

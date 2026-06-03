@@ -6,6 +6,7 @@ import { API_BASE, RunResult, RunStatus, StreamEvent, TraceRecord } from "./type
 export interface RunOptions {
   useVision: boolean;
   maxSteps: number;
+  maxPages?: number | null;
 }
 
 /**
@@ -41,6 +42,7 @@ export function useTraceStream() {
         use_vision: String(opts.useVision),
         max_steps: String(opts.maxSteps),
       });
+      if (opts.maxPages) params.set("max_pages", String(opts.maxPages));
       const es = new EventSource(`${API_BASE}/api/stream_trace?${params.toString()}`);
       esRef.current = es;
 

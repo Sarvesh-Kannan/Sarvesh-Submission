@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import threading
-from typing import Optional
+import uuid
+from pathlib import Path
+from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -63,6 +66,27 @@ def health(client: LLMClient = Depends(get_llm_client)):
 @app.get("/api/patients")
 def patients():
     return {"patients": service.list_patients()}
+
+
+@app.post("/api/upload")
+async def upload(files: List[UploadFile] = File(...)):
+    """Accept one or more uploaded PDFs, store them as a new patient folder, and
+    return its id. The agent then reads them (vision) via /api/stream_trace."""
+    patient_id = f"upload-{uuid.uuid4().hex[:8]}"
+    patient_dir = service.DATA_DIR / patient_id
+    patient_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[str] = []
+    for f in files:
+        name = Path(f.filename or "document.pdf").name
+        if not name.lower().endswith(".pdf"):
+            continue
+        with (patient_dir / name).open("wb") as out:
+            shutil.copyfileobj(f.file, out)
+        saved.append(name)
+    if not saved:
+        shutil.rmtree(patient_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="no PDF files in the upload")
+    return {"patient_id": patient_id, "files": saved}
 
 
 @app.post("/api/process_patient")

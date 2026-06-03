@@ -25,6 +25,50 @@ export interface Escalation {
   evidence: string;
 }
 
+/* ---- structured discharge summary (mirrors app/schemas.py) ---- */
+export type FieldStatus = "SOURCED" | "MISSING" | "CONFLICT";
+
+export interface SourcedField {
+  value: string | null;
+  source_quote: string | null;
+  location: string | null;
+  status: FieldStatus;
+}
+export interface MedicationEntry {
+  name: string;
+  dose: string | null;
+  frequency: string | null;
+  duration: string | null;
+  source_quote: string | null;
+  location: string | null;
+}
+export type MedChange = "ADDED" | "STOPPED" | "CHANGED" | "CONTINUED";
+export interface MedReconItem {
+  name: string;
+  change: MedChange;
+  reason_documented: boolean;
+  flagged: boolean;
+  note: string | null;
+}
+export interface DischargeSummary {
+  patient_id: string;
+  demographics: SourcedField;
+  admission_date: SourcedField;
+  discharge_date: SourcedField;
+  principal_diagnosis: SourcedField;
+  secondary_diagnoses: SourcedField[];
+  hospital_course: SourcedField;
+  procedures: SourcedField[];
+  discharge_medications: MedicationEntry[];
+  medication_reconciliation: { items: MedReconItem[] };
+  allergies: SourcedField;
+  follow_up: SourcedField;
+  pending_results: SourcedField[];
+  discharge_condition: SourcedField;
+  conflicts: Conflict[];
+  escalations: Escalation[];
+}
+
 export interface RunResult {
   patient_id: string;
   status: string;
@@ -33,6 +77,7 @@ export interface RunResult {
   backend: string;
   model?: string;
   draft_markdown: string;
+  summary: DischargeSummary;
   conflicts: Conflict[];
   escalations: Escalation[];
   trace: TraceRecord[];

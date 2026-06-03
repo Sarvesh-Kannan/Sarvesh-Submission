@@ -4,25 +4,30 @@ const config: Config = {
   content: ["./app/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}"],
   theme: {
     extend: {
-      colors: {
-        ink: "#000000",
-        panel: "#06090a",
-        panel2: "#0a1310",
-        line: "#13261d",
-        vital: { DEFAULT: "#3df58b", bright: "#7dffbb", dim: "#1c6b45" },
-        warn: { DEFAULT: "#ffb020", soft: "#ffd27a" },
-        crit: { DEFAULT: "#ff3b5c", soft: "#ff7d93" },
-        info: { DEFAULT: "#39d0ff" },
-        mut: "#5f7a6c",
-      },
       fontFamily: {
-        mono: ["var(--font-mono)", "ui-monospace", "monospace"],
-        sans: ["var(--font-sans)", "system-ui", "sans-serif"],
-        serif: ["var(--font-serif)", "Georgia", "serif"],
+        sans: ["var(--font-sans)", "ui-sans-serif", "system-ui", "sans-serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
+      },
+      colors: {
+        brand: { DEFAULT: "#2563eb", dark: "#1d4ed8", soft: "#eff4ff" },
       },
       boxShadow: {
-        vital: "0 0 0 1px rgba(61,245,139,0.25), 0 0 24px -6px rgba(61,245,139,0.45)",
-        crit: "0 0 0 1px rgba(255,59,92,0.35), 0 0 22px -6px rgba(255,59,92,0.5)",
+        card: "0 1px 2px 0 rgb(15 23 42 / 0.04), 0 1px 3px 0 rgb(15 23 42 / 0.06)",
+        lift: "0 18px 44px -22px rgb(15 23 42 / 0.28)",
+      },
+      keyframes: {
+        "fade-up": {
+          from: { opacity: "0", transform: "translateY(6px)" },
+          to: { opacity: "1", transform: "translateY(0)" },
+        },
+        "slide-in-right": {
+          from: { transform: "translateX(100%)" },
+          to: { transform: "translateX(0)" },
+        },
+      },
+      animation: {
+        "fade-up": "fade-up .35s ease-out both",
+        "slide-in-right": "slide-in-right .3s cubic-bezier(.22,1,.36,1)",
       },
     },
   },

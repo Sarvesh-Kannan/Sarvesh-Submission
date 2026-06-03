@@ -59,20 +59,21 @@ def extract_segments(patient_dir, client=None, use_vision: bool = True,
                      cache_path=None, max_pages=None) -> dict[str, str]:
     """Return labeled segments for a patient folder, or {} if nothing readable."""
     patient_dir = Path(patient_dir)
-    pdf = patient_dir / "source.pdf"
-    if use_vision and _vision_available(client) and pdf.exists():
-        from app.vision_ingest import transcribe_pdf
+    # Read ALL PDFs in the folder (a patient/upload may have several documents).
+    pdfs = sorted(patient_dir.glob("*.pdf"))
+    if use_vision and _vision_available(client) and pdfs:
+        from app.vision_ingest import transcribe_pdfs
         # Cache key depends on page cap so a capped run and a full run don't collide.
         suffix = f"_p{max_pages}" if max_pages else ""
         cache = cache_path or (patient_dir / f"_vision_cache{suffix}.json")
-        segs = transcribe_pdf(pdf, client, cache_path=cache, max_pages=max_pages)
+        segs = transcribe_pdfs(pdfs, client, cache_path=cache, max_pages=max_pages)
         if segs:
             return segs
     md = patient_dir / "source_notes.md"
     if md.exists():
         return segment_text(md.read_text(encoding="utf-8"))
-    if pdf.exists():
-        text = _read_pdf(pdf)
+    if pdfs:
+        text = _read_pdf(pdfs[0])
         if len(text) >= _MIN_PDF_CHARS:
             return segment_text(text)
     return {}

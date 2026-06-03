@@ -49,6 +49,27 @@ def test_process_unknown_patient_404():
     assert r.status_code == 404
 
 
+def test_upload_creates_patient_folder_with_pdfs():
+    import shutil
+    from app.api import service
+    files = [
+        ("files", ("admission.pdf", b"%PDF-1.4 a", "application/pdf")),
+        ("files", ("labs.pdf", b"%PDF-1.4 b", "application/pdf")),
+    ]
+    r = client.post("/api/upload", files=files)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["patient_id"].startswith("upload-")
+    assert set(body["files"]) == {"admission.pdf", "labs.pdf"}
+    assert body["patient_id"] in service.list_patients()
+    shutil.rmtree(service.DATA_DIR / body["patient_id"], ignore_errors=True)
+
+
+def test_upload_rejects_non_pdf():
+    r = client.post("/api/upload", files=[("files", ("n.txt", b"x", "text/plain"))])
+    assert r.status_code == 400
+
+
 def test_stream_trace_emits_steps_then_complete():
     # finite SSE stream: TestClient returns the full body once it ends
     r = client.get("/api/stream_trace", params={"patient_id": "patient_2"})
