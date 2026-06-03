@@ -106,3 +106,13 @@ def test_no_diagnosis_conflict_when_single_diagnosis():
     st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
     out = verifier_node(st)
     assert not any(c.field == "principal_diagnosis_disagreement" for c in out.summary.conflicts)
+
+
+def test_no_diagnosis_conflict_when_terms_coexist_in_one_note():
+    # A single note listing its own principal + secondary diagnoses is NOT a
+    # cross-note disagreement and must not flag (requires >=2 distinct locations).
+    st = AgentState(patient_id="p2", source_segments={
+        "summary": "Diagnosis: ACUTE GASTROENTERITIS WITH DEHYDRATION; URINARY TRACT INFECTION"})
+    st.plan = [Objective(kind=ObjectiveKind.VERIFY)]
+    out = verifier_node(st)
+    assert not any(c.field == "principal_diagnosis_disagreement" for c in out.summary.conflicts)

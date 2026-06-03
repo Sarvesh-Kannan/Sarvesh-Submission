@@ -100,7 +100,11 @@ def _detect_diagnosis_conflict(segments: dict[str, str]):
                 found.append(ConflictSource(value=label, source_quote=m.group(0),
                                             location=loc))
                 break
-    if len(found) >= 2:
+    # Require the competing diagnoses to span at least two distinct notes/segments.
+    # Two acute diagnoses co-listed in a single note (e.g. a discharge summary's
+    # own principal + secondary) is not a cross-note disagreement and must not flag.
+    distinct_locations = {cs.location for cs in found}
+    if len(found) >= 2 and len(distinct_locations) >= 2:
         return Conflict(field="principal_diagnosis_disagreement", sources=found,
                         note="Competing principal diagnoses across notes; reconcile, do not pick one.")
     return None

@@ -126,7 +126,13 @@ class LLMClient:
     # ---- Gemini backend --------------------------------------------------
     def _gemini_client(self):
         from google import genai
-        return genai.Client(api_key=_gemini_key())
+        from google.genai import types
+        # SDK-level timeout (milliseconds) so a hung call is actually interrupted;
+        # call_with_resilience's timeout is post-hoc and cannot interrupt a blocking
+        # network call. Gemini is the default provider and does many sequential
+        # vision calls, so this matters.
+        return genai.Client(api_key=_gemini_key(),
+                            http_options=types.HttpOptions(timeout=120_000))
 
     def _gemini_call(self, prompt: str) -> str:
         from google.genai import types

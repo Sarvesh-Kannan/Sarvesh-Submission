@@ -39,7 +39,10 @@ def transcribe_pdf(pdf_path, client: LLMClient, cache_path=None,
                    dpi: int = 150, max_pages: int | None = None) -> dict[str, str]:
     cache_path = Path(cache_path) if cache_path else None
     if cache_path and cache_path.exists():
-        return json.loads(cache_path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(cache_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass  # corrupt/truncated cache (e.g. killed mid-write) -> re-transcribe
     images = render_pdf_to_images(pdf_path, dpi=dpi, max_pages=max_pages)
     segments: dict[str, str] = {}
     for i, img in enumerate(images):
