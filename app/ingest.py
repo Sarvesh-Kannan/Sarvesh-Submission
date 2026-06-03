@@ -50,7 +50,9 @@ def _read_pdf(pdf_path: Path) -> str:
 
 
 def _vision_available(client) -> bool:
-    return client is not None and getattr(client, "backend", None) == "anthropic"
+    """True for real multimodal backends (Gemini or Anthropic), which can read
+    scanned/handwritten pages. The offline mock backend uses the text fallback."""
+    return client is not None and getattr(client, "backend", None) in ("gemini", "anthropic")
 
 
 def extract_segments(patient_dir, client=None, use_vision: bool = True,

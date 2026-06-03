@@ -1,5 +1,5 @@
 # tests/test_llm.py
-from app.llm import LLMClient, extract_json
+from app.llm import LLMClient, extract_json, resolve_backend
 
 
 def test_extract_json_from_fenced_block():
@@ -48,3 +48,31 @@ def test_vision_unregistered_task_raises():
     client = LLMClient(backend="mock")
     with pytest.raises(KeyError):
         client.complete_vision("transcribe", "p", [b"x"])
+
+
+def test_resolve_backend_prefers_gemini_when_key_present(monkeypatch):
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "y")   # gemini still wins
+    assert resolve_backend() == "gemini"
+
+
+def test_resolve_backend_falls_back_to_anthropic_then_mock(monkeypatch):
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "y")
+    assert resolve_backend() == "anthropic"
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert resolve_backend() == "mock"
+
+
+def test_gemini_default_model_and_explicit_override(monkeypatch):
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    client = LLMClient()
+    assert client.backend == "gemini"
+    assert client.model.startswith("gemini")
+    # explicit backend overrides env auto-detection
+    assert LLMClient(backend="mock").backend == "mock"

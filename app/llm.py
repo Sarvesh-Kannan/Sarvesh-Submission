@@ -1,8 +1,10 @@
 # app/llm.py
-"""LLM access with two backends:
+"""LLM access with pluggable backends:
+  - "gemini": real Google Gemini API (used when GEMINI_API_KEY / GOOGLE_API_KEY is set).
+              Multimodal, so it also powers the scanned-PDF vision transcription.
   - "anthropic": real Claude API (used when ANTHROPIC_API_KEY is set).
   - "mock": deterministic, offline; routes by a registered task name. Lets the
-    whole agent run and be tested without a key.
+            whole agent run and be tested without any key.
 Includes JSON extraction because we ask the model for strict JSON."""
 from __future__ import annotations
 
@@ -14,6 +16,12 @@ from typing import Callable, Optional
 from app.tools.base import call_with_resilience
 
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL)
+
+# Per-backend default models (override via env).
+_DEFAULT_MODELS = {
+    "gemini": ("GEMINI_MODEL", "gemini-2.5-flash"),
+    "anthropic": ("ANTHROPIC_MODEL", "claude-sonnet-4-6"),
+}
 
 
 def extract_json(raw: str):
@@ -35,22 +43,37 @@ def extract_json(raw: str):
         return None
 
 
+def _gemini_key() -> Optional[str]:
+    return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+
 def resolve_backend(explicit: Optional[str] = None) -> str:
+    """Decide which backend to use. Gemini is preferred when its key is present
+    (this project's default provider), then Anthropic, else the offline mock."""
     if explicit:
         return explicit
     env = os.getenv("LLM_BACKEND")
     if env:
         return env
-    return "anthropic" if os.getenv("ANTHROPIC_API_KEY") else "mock"
+    if _gemini_key():
+        return "gemini"
+    if os.getenv("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    return "mock"
 
 
 class LLMClient:
     def __init__(self, backend: Optional[str] = None, model: Optional[str] = None):
         self.backend = resolve_backend(backend)
-        self.model = model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        self.model = model or self._default_model()
         self._mocks: dict[str, Callable[[str], dict]] = {}
         self._vision_mocks: dict[str, Callable] = {}
 
+    def _default_model(self) -> str:
+        env_key, default = _DEFAULT_MODELS.get(self.backend, _DEFAULT_MODELS["anthropic"])
+        return os.getenv(env_key, default)
+
+    # ---- text completion -------------------------------------------------
     def register_mock(self, task: str, handler: Callable[[str], dict]) -> None:
         self._mocks[task] = handler
 
@@ -64,13 +87,19 @@ class LLMClient:
                 raise KeyError(f"no mock registered for task '{task}'")
             return handler(prompt)
         result = call_with_resilience(
-            lambda: self._anthropic_call(prompt), retries=retries, timeout_s=60.0,
+            lambda: self._text_call(prompt), retries=retries, timeout_s=60.0,
             empty_is_failure=True,
         )
         if not result.ok:
             return None
         return extract_json(result.value)
 
+    def _text_call(self, prompt: str) -> str:
+        if self.backend == "gemini":
+            return self._gemini_call(prompt)
+        return self._anthropic_call(prompt)
+
+    # ---- vision completion ----------------------------------------------
     def register_vision_mock(self, task: str, handler) -> None:
         self._vision_mocks[task] = handler
 
@@ -85,10 +114,38 @@ class LLMClient:
                 raise KeyError(f"no vision mock registered for task '{task}'")
             return handler(prompt, images)
         result = call_with_resilience(
-            lambda: self._anthropic_vision(prompt, images),
+            lambda: self._vision_call(prompt, images),
             retries=retries, timeout_s=180.0, empty_is_failure=True)
         return result.value if result.ok else None
 
+    def _vision_call(self, prompt: str, images: list[bytes]) -> str:
+        if self.backend == "gemini":
+            return self._gemini_vision(prompt, images)
+        return self._anthropic_vision(prompt, images)
+
+    # ---- Gemini backend --------------------------------------------------
+    def _gemini_client(self):
+        from google import genai
+        return genai.Client(api_key=_gemini_key())
+
+    def _gemini_call(self, prompt: str) -> str:
+        from google.genai import types
+        client = self._gemini_client()
+        resp = client.models.generate_content(
+            model=self.model, contents=prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+        )
+        return resp.text or ""
+
+    def _gemini_vision(self, prompt: str, images: list[bytes]) -> str:
+        from google.genai import types
+        client = self._gemini_client()
+        parts = [types.Part.from_bytes(data=img, mime_type="image/png") for img in images]
+        parts.append(prompt)
+        resp = client.models.generate_content(model=self.model, contents=parts)
+        return resp.text or ""
+
+    # ---- Anthropic backend ----------------------------------------------
     def _anthropic_vision(self, prompt: str, images: list[bytes]) -> str:
         import base64
         import anthropic
