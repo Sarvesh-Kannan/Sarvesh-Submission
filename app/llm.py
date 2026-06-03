@@ -19,7 +19,7 @@ _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL)
 
 # Per-backend default models (override via env).
 _DEFAULT_MODELS = {
-    "gemini": ("GEMINI_MODEL", "gemini-2.5-flash"),
+    "gemini": ("GEMINI_MODEL", "gemini-3.5-flash"),
     "anthropic": ("ANTHROPIC_MODEL", "claude-sonnet-4-6"),
 }
 
