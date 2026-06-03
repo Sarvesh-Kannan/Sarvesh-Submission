@@ -27,9 +27,13 @@ await clickByText(page, "bundled sample");
 await new Promise((r) => setTimeout(r, 300));
 await clickByText(page, "Generate Discharge Summary");
 
-// wait until the result renders (SafetyBanner shows "Agent steps")
-await page.waitForFunction(() => document.body.innerText.includes("Agent steps"), { timeout: 30000 });
-await new Promise((r) => setTimeout(r, 1000));
+// wait until the result renders (Section 1 hero appears)
+try {
+  await page.waitForFunction(() => document.body.innerText.includes("Clinical Summary"), { timeout: 150000 });
+} catch {
+  console.log("(timed out waiting for result; screenshotting current state)");
+}
+await new Promise((r) => setTimeout(r, 1500));
 
 // drawer auto-opens on generate -> capture the trace view first (viewport)
 await page.screenshot({ path: "ehr_with_trace.png" });

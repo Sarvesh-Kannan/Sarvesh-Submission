@@ -1,5 +1,51 @@
 # tests/test_llm.py
-from app.llm import LLMClient, extract_json, resolve_backend
+from app.llm import (LLMClient, _is_transient_gemini_error, ensure_offline_extract,
+                     extract_json, resolve_backend)
+
+
+def test_is_transient_gemini_error():
+    assert _is_transient_gemini_error(Exception("ClientError 503 UNAVAILABLE"))
+    assert _is_transient_gemini_error(Exception("429 RESOURCE_EXHAUSTED"))
+    assert not _is_transient_gemini_error(Exception("400 INVALID_ARGUMENT"))
+
+
+def test_gemini_models_primary_then_fallback(monkeypatch):
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    c = LLMClient(backend="gemini", model="gemini-3.5-flash")
+    assert c._gemini_models() == ["gemini-3.5-flash", "gemini-2.5-flash-lite"]
+
+
+def test_gemini_generate_falls_back_on_503(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "m2")
+    c = LLMClient(backend="gemini", model="m1")
+    calls = []
+
+    class _Resp:
+        text = '{"ok": 1}'
+
+    class _Models:
+        def generate_content(self, model, contents, config=None):
+            calls.append(model)
+            if model == "m1":
+                raise Exception("ClientError 503 UNAVAILABLE")
+            return _Resp()
+
+    class _Client:
+        models = _Models()
+
+    monkeypatch.setattr(c, "_gemini_client", lambda: _Client())
+    out = c._gemini_call("hi")
+    assert out == '{"ok": 1}'
+    assert calls == ["m1", "m2"]   # tried primary, then fell back
+
+
+def test_ensure_offline_extract_registers_only_for_bare_mock():
+    c = LLMClient(backend="mock")
+    assert ensure_offline_extract(c) is True       # registered a no-op
+    assert ensure_offline_extract(c) is False       # already has one
+    assert c.complete_json("extract", "p") == {}
 
 
 def test_extract_json_from_fenced_block():

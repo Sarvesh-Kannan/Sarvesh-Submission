@@ -9,7 +9,7 @@ from typing import Optional
 
 from app.graph import AgentDeps, build_graph
 from app.ingest import extract_segments
-from app.llm import LLMClient
+from app.llm import LLMClient, ensure_offline_extract
 from app.state import AgentState
 from app.trace import write_trace
 
@@ -24,8 +24,7 @@ def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
     patient_dir = Path(patient_dir)
     out_dir = Path(out_dir)
     client = client or LLMClient()
-    if client.backend == "mock" and not client.has_mock("extract"):
-        client.register_mock("extract", lambda prompt: {})
+    if ensure_offline_extract(client):
         print("[warn] No LLM configured (no GEMINI_API_KEY/ANTHROPIC_API_KEY). Running "
               "with NO extraction - all clinical fields will be flagged MISSING (no "
               "fabrication). Set GEMINI_API_KEY in .env for real extraction.")

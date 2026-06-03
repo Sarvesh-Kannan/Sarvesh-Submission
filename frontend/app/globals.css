@@ -25,8 +25,8 @@ body {
 body {
   min-height: 100vh;
   background:
-    radial-gradient(820px 420px at 100% -10%, rgba(37, 99, 235, 0.07), transparent 60%),
-    #f8fafc; /* slate-50 */
+    radial-gradient(820px 420px at 100% -10%, rgba(37, 99, 235, 0.06), transparent 60%),
+    #f1f5f9; /* slate-100 — subtle canvas so white clinical cards stand out */
   color: #0f172a; /* slate-900 */
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;

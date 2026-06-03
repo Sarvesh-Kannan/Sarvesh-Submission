@@ -9,12 +9,13 @@ generator for the non-streaming endpoint. Keeping a single source of truth means
 the live trace and the final result can never disagree."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Iterator, Optional
 
 from app.graph import AgentDeps, build_graph
 from app.ingest import extract_segments
-from app.llm import LLMClient
+from app.llm import LLMClient, ensure_offline_extract
 from app.nodes.composer import render_markdown
 from app.state import AgentState
 
@@ -26,13 +27,6 @@ def list_patients(data_dir: Path = DATA_DIR) -> list[str]:
     if not Path(data_dir).exists():
         return []
     return sorted(p.name for p in Path(data_dir).iterdir() if p.is_dir())
-
-
-def _ensure_offline_safe(client: LLMClient) -> None:
-    """Offline/no-key safety net: a mock backend with no extract handler runs with
-    NO extraction (everything flagged MISSING) instead of crashing — never fabricates."""
-    if client.backend == "mock" and not client.has_mock("extract"):
-        client.register_mock("extract", lambda prompt: {})
 
 
 def _result_dict(state: AgentState) -> dict:
@@ -58,7 +52,11 @@ def iter_run(patient_id: str, client: LLMClient, *, no_vision: bool = True,
     then {'type':'complete','result':{...}}. Raises only on unexpected errors; the
     agent itself degrades safely (MISSING fields) rather than crashing."""
     patient_dir = Path(data_dir) / patient_id
-    _ensure_offline_safe(client)
+    # Offline demo mode: deterministic source-grounded extraction for screenshots/video.
+    if os.getenv("DEMO_EXTRACT") == "1" and client.backend == "mock" and not client.has_mock("extract"):
+        from app.api.demo_extract import register_demo_extract
+        register_demo_extract(client)
+    ensure_offline_extract(client)  # no-op if a handler is already registered
     segments = extract_segments(patient_dir, client=client,
                                 use_vision=not no_vision, max_pages=max_pages)
     deps = AgentDeps(client=client, drafts_dir=Path(out_dir) / "drafts",

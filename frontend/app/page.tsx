@@ -24,7 +24,7 @@ export default function Home() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [health, setHealth] = useState<{ backend: string; model: string } | null>(null);
 
-  const { status, steps, result, error, meta, run } = useTraceStream();
+  const { status, steps, result, error, meta, run, reset } = useTraceStream();
 
   useEffect(() => {
     fetchHealth().then(setHealth);
@@ -35,6 +35,7 @@ export default function Home() {
   const streaming = status === "streaming";
 
   async function handleFiles(files: File[]) {
+    reset(); // abort any in-flight run + clear the previous result
     setUploading(true);
     setUploadError(null);
     try {
@@ -51,6 +52,7 @@ export default function Home() {
   }
 
   function handleUseSample() {
+    reset();
     setPatientId(SAMPLE_ID);
     setIsUpload(false);
     setUseVision(false);
@@ -59,6 +61,7 @@ export default function Home() {
   }
 
   function handleClear() {
+    reset();
     setPatientId(null);
     setDocs([]);
     setIsUpload(false);

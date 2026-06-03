@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, RunResult, RunStatus, StreamEvent, TraceRecord } from "./types";
 
 export interface RunOptions {
@@ -83,5 +83,19 @@ export function useTraceStream() {
     [stop],
   );
 
-  return { status, steps, result, error, meta, run, stop };
+  // Clear everything AND tear down any in-flight stream (used when the user
+  // switches patient / clears, so a late `complete` can't repopulate the view).
+  const reset = useCallback(() => {
+    stop();
+    setStatus("idle");
+    setSteps([]);
+    setResult(null);
+    setError(null);
+    setMeta(null);
+  }, [stop]);
+
+  // Close the SSE connection if the component unmounts mid-stream.
+  useEffect(() => () => stop(), [stop]);
+
+  return { status, steps, result, error, meta, run, stop, reset };
 }

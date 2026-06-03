@@ -47,6 +47,26 @@ def _gemini_key() -> Optional[str]:
     return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
 
+# Substrings that mark a transient Gemini error worth retrying on a different model.
+_GEMINI_TRANSIENT = ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "INTERNAL")
+
+
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    msg = str(exc)
+    return any(tok in msg for tok in _GEMINI_TRANSIENT)
+
+
+def ensure_offline_extract(client: "LLMClient") -> bool:
+    """Offline/no-key safety net: if on the mock backend with no extract handler,
+    register a no-op so the agent runs with NO extraction (every field flagged
+    MISSING) instead of crashing. Returns True if it registered one. Never fabricates.
+    Single source of truth shared by the CLI, the API and the diagnostics."""
+    if client.backend == "mock" and not client.has_mock("extract"):
+        client.register_mock("extract", lambda prompt: {})
+        return True
+    return False
+
+
 def resolve_backend(explicit: Optional[str] = None) -> str:
     """Decide which backend to use. Gemini is preferred when its key is present
     (this project's default provider), then Anthropic, else the offline mock."""
@@ -134,22 +154,46 @@ class LLMClient:
         return genai.Client(api_key=_gemini_key(),
                             http_options=types.HttpOptions(timeout=120_000))
 
+    def _gemini_models(self) -> list[str]:
+        """Primary model first, then fallbacks (env GEMINI_FALLBACK_MODELS, default
+        gemini-2.5-flash-lite). Lets a flaky/quota-limited primary (e.g. a 503 on
+        gemini-3.5-flash) fall back instead of silently producing an all-MISSING draft."""
+        fallbacks = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-2.5-flash-lite")
+        ordered, seen = [], set()
+        for m in [self.model, *[s.strip() for s in fallbacks.split(",")]]:
+            if m and m not in seen:
+                seen.add(m)
+                ordered.append(m)
+        return ordered
+
+    def _gemini_generate(self, contents, config=None) -> str:
+        """Try the primary model, falling back to the next on a transient (503/429)
+        error. A non-transient error (e.g. 400) is raised immediately."""
+        client = self._gemini_client()
+        last_exc: Optional[Exception] = None
+        for model in self._gemini_models():
+            try:
+                resp = client.models.generate_content(model=model, contents=contents, config=config)
+                return resp.text or ""
+            except Exception as exc:  # noqa: BLE001 - decide retry vs raise below
+                last_exc = exc
+                if _is_transient_gemini_error(exc):
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        return ""
+
     def _gemini_call(self, prompt: str) -> str:
         from google.genai import types
-        client = self._gemini_client()
-        resp = client.models.generate_content(
-            model=self.model, contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        return resp.text or ""
+        return self._gemini_generate(
+            prompt, config=types.GenerateContentConfig(response_mime_type="application/json"))
 
     def _gemini_vision(self, prompt: str, images: list[bytes]) -> str:
         from google.genai import types
-        client = self._gemini_client()
         parts = [types.Part.from_bytes(data=img, mime_type="image/png") for img in images]
         parts.append(prompt)
-        resp = client.models.generate_content(model=self.model, contents=parts)
-        return resp.text or ""
+        return self._gemini_generate(parts)
 
     # ---- Anthropic backend ----------------------------------------------
     def _anthropic_vision(self, prompt: str, images: list[bytes]) -> str:

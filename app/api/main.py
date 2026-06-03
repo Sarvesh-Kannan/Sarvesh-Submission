@@ -80,9 +80,17 @@ async def upload(files: List[UploadFile] = File(...)):
         name = Path(f.filename or "document.pdf").name
         if not name.lower().endswith(".pdf"):
             continue
-        with (patient_dir / name).open("wb") as out:
-            shutil.copyfileobj(f.file, out)
-        saved.append(name)
+        # de-duplicate names so two files called the same thing don't overwrite
+        unique, n = name, 2
+        while unique in saved:
+            unique = f"{name[:-4]}_{n}.pdf"
+            n += 1
+        try:
+            with (patient_dir / unique).open("wb") as out:
+                shutil.copyfileobj(f.file, out)
+        finally:
+            f.file.close()
+        saved.append(unique)
     if not saved:
         shutil.rmtree(patient_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail="no PDF files in the upload")
