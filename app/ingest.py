@@ -56,14 +56,16 @@ def _vision_available(client) -> bool:
 
 
 def extract_segments(patient_dir, client=None, use_vision: bool = True,
-                     cache_path=None) -> dict[str, str]:
+                     cache_path=None, max_pages=None) -> dict[str, str]:
     """Return labeled segments for a patient folder, or {} if nothing readable."""
     patient_dir = Path(patient_dir)
     pdf = patient_dir / "source.pdf"
     if use_vision and _vision_available(client) and pdf.exists():
         from app.vision_ingest import transcribe_pdf
-        cache = cache_path or (patient_dir / "_vision_cache.json")
-        segs = transcribe_pdf(pdf, client, cache_path=cache)
+        # Cache key depends on page cap so a capped run and a full run don't collide.
+        suffix = f"_p{max_pages}" if max_pages else ""
+        cache = cache_path or (patient_dir / f"_vision_cache{suffix}.json")
+        segs = transcribe_pdf(pdf, client, cache_path=cache, max_pages=max_pages)
         if segs:
             return segs
     md = patient_dir / "source_notes.md"

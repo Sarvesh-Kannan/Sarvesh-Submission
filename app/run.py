@@ -20,17 +20,19 @@ OUT_DIR = Path("outputs")
 def run_patient(patient_dir, out_dir, client: Optional[LLMClient] = None,
                 max_steps: int = 15, fault_injection: bool = False,
                 correction_memory_path: Optional[Path] = None,
-                no_vision: bool = False) -> str:
+                no_vision: bool = False, max_pages: Optional[int] = None) -> str:
     patient_dir = Path(patient_dir)
     out_dir = Path(out_dir)
     client = client or LLMClient()
     if client.backend == "mock" and not client.has_mock("extract"):
         client.register_mock("extract", lambda prompt: {})
-        print("[warn] No LLM configured (no ANTHROPIC_API_KEY). Running with NO "
-              "extraction - all clinical fields will be flagged MISSING (no fabrication). "
-              "Set ANTHROPIC_API_KEY in .env for real extraction.")
+        print("[warn] No LLM configured (no GEMINI_API_KEY/ANTHROPIC_API_KEY). Running "
+              "with NO extraction - all clinical fields will be flagged MISSING (no "
+              "fabrication). Set GEMINI_API_KEY in .env for real extraction.")
+    else:
+        print(f"[info] LLM backend: {client.backend} ({client.model})")
     segments = extract_segments(patient_dir, client=client,
-                                use_vision=not no_vision)
+                                use_vision=not no_vision, max_pages=max_pages)
     if not segments:
         print(f"[warn] no readable source for {patient_dir.name}; nothing to extract")
     deps = AgentDeps(client=client, drafts_dir=out_dir / "drafts",
@@ -61,7 +63,7 @@ def main():
     ap.add_argument("--no-vision", action="store_true",
                     help="disable Claude-vision PDF reading (use markdown/pdfplumber)")
     ap.add_argument("--max-pages", type=int, default=None,
-                    help="(reserved) cap pages sent to vision")
+                    help="cap the number of PDF pages sent to vision (cost control)")
     args = ap.parse_args()
 
     try:
@@ -76,7 +78,7 @@ def main():
             run_patient(pdir, OUT_DIR, max_steps=args.max_steps,
                         fault_injection=args.fault_injection,
                         correction_memory_path=cm_path,
-                        no_vision=args.no_vision)
+                        no_vision=args.no_vision, max_pages=args.max_pages)
     elif args.patient:
         run_patient(DATA_DIR / args.patient, OUT_DIR, max_steps=args.max_steps,
                     fault_injection=args.fault_injection,
