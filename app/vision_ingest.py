@@ -46,7 +46,11 @@ def transcribe_pdf(pdf_path, client: LLMClient, cache_path=None,
         text = client.complete_vision("transcribe", _TRANSCRIBE_PROMPT, [img])
         if text and text.strip():
             segments[f"page_{i + 1}"] = text.strip()
-    if cache_path:
+    # Only cache a non-empty result. Caching an empty transcription (e.g. when the
+    # API was rate-limited and every page came back empty) would poison the cache
+    # and prevent a later retry from ever succeeding; instead we leave no cache so
+    # the caller falls back (markdown/pdfplumber) and a future run can retry.
+    if cache_path and segments:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(segments, indent=2), encoding="utf-8")
     return segments

@@ -28,5 +28,7 @@ def test_transcribe_skips_empty_pages(tmp_path, monkeypatch):
     monkeypatch.setattr(vi, "render_pdf_to_images", lambda p, dpi=150, max_pages=None: [b"a", b"b"])
     client = LLMClient(backend="mock")
     client.register_vision_mock("transcribe", lambda prompt, images: "   " if id(images) else "")
-    segs = vi.transcribe_pdf(tmp_path / "x.pdf", client, cache_path=tmp_path / "c.json")
+    cache = tmp_path / "c.json"
+    segs = vi.transcribe_pdf(tmp_path / "x.pdf", client, cache_path=cache)
     assert segs == {}                  # blank transcriptions are dropped, never fabricated
+    assert not cache.exists()          # empty result is NOT cached (no cache poisoning)

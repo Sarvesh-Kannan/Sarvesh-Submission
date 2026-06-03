@@ -83,7 +83,7 @@ def main():
         run_patient(DATA_DIR / args.patient, OUT_DIR, max_steps=args.max_steps,
                     fault_injection=args.fault_injection,
                     correction_memory_path=cm_path,
-                    no_vision=args.no_vision)
+                    no_vision=args.no_vision, max_pages=args.max_pages)
     else:
         ap.error("provide --patient NAME or --all")
 
