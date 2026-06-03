@@ -1,6 +1,8 @@
-# Discharge Summary Agent (Part 1)
+# Discharge Summary Agent
 
-An agentic AI system that reads a patient's messy, multi-section source notes and produces a structured discharge summary draft for clinician review. The core design principle is **no fabrication**: every clinical field extracted carries a verbatim source quote that is mechanically proven to exist in the source text before it is included in the draft. Fields that cannot be verified are explicitly flagged `MISSING/PENDING - FLAG FOR CLINICIAN REVIEW` rather than invented, guessed, or silently omitted.
+An agentic AI system that reads a patient's messy, multi-section source notes — including **scanned, handwritten PDFs** — and produces a structured discharge summary draft for clinician review. The core design principle is **no fabrication**: every clinical field extracted carries a verbatim source quote that is mechanically proven to exist in the source text before it is included in the draft. Fields that cannot be verified are explicitly flagged `MISSING/PENDING - FLAG FOR CLINICIAN REVIEW` rather than invented, guessed, or silently omitted.
+
+**LLM provider:** the agent is provider-agnostic via a small `LLMClient` abstraction. The default provider is **Google Gemini** (multimodal, with a free API tier — set `GEMINI_API_KEY`); **Anthropic Claude** is also supported (`ANTHROPIC_API_KEY`); and a deterministic **offline mock** backend lets the whole system run and be tested with no key at all. The same multimodal model that extracts fields also transcribes the scanned PDF pages (see **PDF Ingestion**).
 
 ---
 
@@ -29,13 +31,31 @@ A **hard step cap** (default 15) counts worker actions (extractor, reconciler, t
 
 ---
 
+## PDF Ingestion (scanned handwriting)
+
+The real source for `patient_2` is a **71-page scanned PDF** — handwritten nursing notes, consultation sheets, drug charts, and photographed lab reports. There is no text layer: `pdfplumber` extracts only **~70 characters from all 71 pages**. So the agent cannot rely on text extraction; it must actually *read* the pages.
+
+`app/vision_ingest.py` does this with the same multimodal model used for extraction:
+
+1. **Render** each PDF page to a PNG image (PyMuPDF / `fitz`).
+2. **Transcribe** each page via `LLMClient.complete_vision` (Gemini or Claude vision). The transcription prompt is strict: *preserve every value, drug, dose, date, and lab result exactly; mark anything unreadable as `[illegible]`; never infer, summarise, or add anything not visibly present.*
+3. The per-page transcriptions become the agent's labeled source segments, consumed by the existing pipeline unchanged.
+
+**Why this keeps the no-fabrication guarantee:** the transcription is now the *source text*, and the Part 1 verifier still proves every extracted field's quote against it. Transcription forbids inference and marks `[illegible]`, so it never invents clinical values; any field the downstream extractor can't ground is still flagged `MISSING/PENDING`.
+
+**Cost control & caching:** transcriptions are cached on disk (`data/patients/<id>/_vision_cache*.json`, git-ignored) so a run is paid for once; delete the cache to re-transcribe. `--max-pages N` caps how many pages are sent to the model (useful for a quick/cheap demo). `--no-vision` skips vision entirely and uses the markdown/pdfplumber fallback, so the system still runs fully offline.
+
+**Ingestion precedence** (`app/ingest.py`): a real multimodal backend (Gemini/Anthropic) + `source.pdf` → vision transcription; else a provided `source_notes.md` → markdown segmentation (offline/dev convenience); else `source.pdf` via pdfplumber (text-layer PDFs); else nothing readable → every field flagged `MISSING`.
+
+---
+
 ## No-Fabrication Guarantee
 
 Every extracted field is a `SourcedField` carrying `value`, `source_quote`, and `location`. After extraction the **deterministic substring verifier** (`app/nodes/verifier.py`) checks that `source_quote` is a real case-insensitive substring of the cited source segment. Any field that fails this check — including fields where the LLM hallucinated a quote — is forced to `MISSING/PENDING - FLAG FOR CLINICIAN REVIEW`. The verifier never invents replacement text.
 
 The same guarantee applies to medications: each `MedicationEntry` carries a `source_quote`; the verifier drops any medication whose quote cannot be found in the source text (it is not added to the draft).
 
-**Offline / no-key mode** is the strongest proof: when no `ANTHROPIC_API_KEY` is set, the mock backend is used with a pass-through handler that returns no fields. The full agent still runs to completion, and every section is flagged `MISSING/PENDING - FLAG FOR CLINICIAN REVIEW`. The draft is never empty — it is a fully structured, fully-flagged document ready for a clinician to fill in. Running `python -m app.run --patient patient_2` without a key demonstrates this.
+**Offline / no-key mode** is the strongest proof: when no `GEMINI_API_KEY`/`ANTHROPIC_API_KEY` is set, the mock backend is used with a pass-through handler that returns no fields. The full agent still runs to completion, and every section is flagged `MISSING/PENDING - FLAG FOR CLINICIAN REVIEW`. The draft is never empty — it is a fully structured, fully-flagged document ready for a clinician to fill in. Running `python -m app.run --patient patient_2 --no-vision` without a key demonstrates this.
 
 ---
 
@@ -51,7 +71,14 @@ The verifier scans all source segments for the same logical value appearing with
 All three readings are surfaced with their source locations. The draft reads:
 > `128.00 ("sodium flagged critically low at 128.00" @ Diagnostic Laboratory & Imaging Investigations); 127.00 (...); 114 (...) — Serum sodium differs across notes; do not reconcile automatically.`
 
-**Example — patient_2 diagnosis vs microbiology:** a `URINARY TRACT INFECTION` diagnosis in Section 1 vs `NO SIGNIFICANT BACTERIURIA` in the final urine culture is detected as a `uti_vs_urine_culture` conflict and escalated. On the real patient_2 run the agent surfaces **two** conflicts (serum sodium and UTI-vs-culture), neither of which it tries to resolve on its own.
+Four deterministic detectors run (all offline-capable):
+
+- **`serum_sodium`** — the same analyte reported with different numeric readings across notes (128 / 127 / 114).
+- **`uti_vs_urine_culture`** — a `URINARY TRACT INFECTION` diagnosis vs a final urine culture reporting `NO SIGNIFICANT BACTERIURIA`.
+- **`principal_diagnosis_disagreement`** — competing *acute* principal diagnoses across notes: acute gastroenteritis / UTI (discharge summary) vs **DKA** (ER chart) vs **acute pyelonephritis** (CT impression) vs **enteric fever / typhoid** (Widal). Comorbidities like T2DM are intentionally excluded.
+- **`history_disagreement`** — the documented chronic condition differs: **thyroid disorder** (discharge summary past history) vs **diabetes / T2DM** (admission note).
+
+On the real patient_2 run the agent surfaces **all four** conflicts and escalates each — it never picks a winner. Each detector is deterministic and runs even offline; the trade-off (each new *type* of conflict needs its own detector) is noted in Limitations.
 
 ---
 
@@ -93,7 +120,7 @@ All external and tool calls go through **`call_with_resilience`** (`app/tools/ba
 
 The `--fault-injection` flag is useful for verifying that the agent reports tool failures in the trace and escalations without crashing or pretending the call succeeded.
 
-The Anthropic SDK call includes a 60-second SDK-level timeout (`anthropic.Anthropic(timeout=60.0)`) so hung network calls are actually interrupted, not just post-hoc detected.
+The Anthropic SDK call sets a 60-second SDK-level timeout (`anthropic.Anthropic(timeout=60.0)`) so hung network calls are actually interrupted, not just post-hoc detected. A vision transcription that returns empty is treated as a failed page (dropped, never fabricated) rather than a crash.
 
 ---
 
@@ -130,20 +157,28 @@ pip install -r requirements.txt
 
 # Configure (optional — agent runs offline without a key)
 copy .env.example .env
-# Edit .env and add ANTHROPIC_API_KEY=<your-key> for real extraction
+# Edit .env and add GEMINI_API_KEY=<your-key> (free at https://aistudio.google.com/apikey)
 ```
 
 **Environment variables (`.env`):**
 ```
-ANTHROPIC_API_KEY=        # optional; if absent, runs in offline/mock mode
-LLM_BACKEND=              # "anthropic" or "mock"; auto-detected if blank
+GEMINI_API_KEY=           # default provider; free tier; also powers PDF vision
+GEMINI_MODEL=gemini-2.5-flash
+ANTHROPIC_API_KEY=        # optional alternative
 ANTHROPIC_MODEL=claude-sonnet-4-6
+LLM_BACKEND=              # "gemini" | "anthropic" | "mock"; auto-detected if blank
 ```
+Backend auto-detection prefers `gemini` when its key is present, then `anthropic`, else the offline `mock`.
 
-**Run on a single patient:**
+**Run on a single patient** (reads the scanned PDF via vision when a key is set):
 ```bash
 python -m app.run --patient patient_2
+# cost-capped quick demo (only transcribe the first N pages):
+python -m app.run --patient patient_2 --max-pages 6
+# fully offline (no key) — markdown/pdfplumber fallback, all fields flagged MISSING:
+python -m app.run --patient patient_2 --no-vision
 ```
+Transcriptions cache to `data/patients/patient_2/_vision_cache*.json` (git-ignored); delete to re-transcribe. Free-tier Gemini has a per-minute request limit, so for the full 71-page PDF either use `--max-pages` or expect throttling on a cold cache.
 
 **Run on all patients under `data/patients/`:**
 ```bash
@@ -166,15 +201,19 @@ python -m app.run --patient patient_2 --fault-injection
 ```bash
 python -m pytest -q
 ```
-Expected: 66 tests, all passing.
+Expected: 105 tests, all passing. (Vision/Gemini paths are exercised with deterministic mock backends; the real APIs are never called from the test suite.)
+
+**Live verification:** the Gemini vision path was confirmed end-to-end on the real `patient_2` scanned PDF — `gemini-2.5-flash` transcribed the pages accurately (e.g. the typed discharge summary, including serum sodium `128.00`, the UTI diagnosis, and "Thyroid disorder") and the agent ran to `COMPLETED` in 11 steps. The richest draft (all four conflicts) comes from a complete transcription of the chart; on the free tier the full 71-page transcription is rate-limited, so use `--max-pages`, a paid tier, or the `--no-vision` markdown path for the full multi-conflict draft.
 
 ---
 
 ## Limitations and Future Work
 
+- **Vision transcription can misread handwriting**: the scanned-PDF path depends on the multimodal model reading cursive correctly. The prompt marks unreadable text `[illegible]` and the downstream verifier still gates every field, so errors surface as `MISSING`/illegible rather than fabricated values — but a confidently misread value is a residual risk inherent to OCR.
+- **Vision cost / rate limits**: transcription costs one model call per page; the free Gemini tier throttles a full 71-page run. Mitigations: on-disk transcription cache (pay once), `--max-pages`, and the `--no-vision` markdown fallback. Caching is all-or-nothing per run (a rate-limited partial run is not cached); incremental/resumable caching is future work.
 - **Rules-based mock tools**: `DrugInteractionLookupTool` uses a small hardcoded rules table. A production version would call a real drug database API.
 - **Offline mode extracts nothing**: when no API key is set, the entire draft is `MISSING/PENDING`. This is intentional (no fabrication), but means the agent needs a key to produce useful clinical content.
-- **Single real patient**: only `data/patients/patient_2/` is included. A synthetic patient corpus is planned for Part 2.
+- **Single real patient**: only `data/patients/patient_2/` is provided as real input. Part 2 generates a synthetic patient corpus programmatically for the learning-loop evaluation (see below).
 - **Conflict detectors are pattern-specific**: two detectors are implemented — conflicting serum-sodium readings (numeric) and UTI-diagnosis-vs-negative-urine-culture (text). They are deterministic and run even offline, but each new *type* of conflict needs its own detector; there is no general-purpose conflict reasoner.
 - **Reasons not parsed from free text**: all ADDED/STOPPED/CHANGED medications without a parsed reason are flagged. Parsing documented reasons from free clinical text is future work (conservative flagging is safer than silent acceptance), which is why expected stops like inpatient IV antibiotics also flag.
 - **Shallow LLM-driven re-planning**: the planner re-plans on one concrete axis (inserting ESCALATE when findings exist) and enforces ordering/cap, but it does not yet, e.g., decide to re-extract a section the LLM returned empty. The loop structure supports adding such behaviors.
