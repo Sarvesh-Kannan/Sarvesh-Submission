@@ -20,3 +20,7 @@ outputs/
 Thumbs.db
 .vscode/
 .idea/
+
+# local agent tooling / skills library (not part of the submission)
+.agents/
+skills-lock.json
